@@ -4,7 +4,7 @@ Deploy with:  modal deploy modal_app.py
 Warm up with: modal run modal_app.py::warmup
 
 Serves (on one https://<workspace>--qwen-image-edit-rapid-web.modal.run URL):
-  /            Gradio web UI
+  /            standalone private Photo Studio PWA
   /v1/edit     JSON API: {prompt, images: [b64 png/jpeg, ...], seed?,
                           negative_prompt?, true_cfg_scale?,
                           num_inference_steps?, num_images?}
@@ -32,7 +32,7 @@ CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
 GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
 GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
-GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "5")
+GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "30")
 if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
     raise ValueError("Invalid Modal resource configuration")
 

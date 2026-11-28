@@ -88,3 +88,17 @@ class MobileApiTests(unittest.TestCase):
         self.assertEqual(output_size((600,400)),(1248,832))
         self.assertEqual(output_size((400,600)),(832,1248))
         with self.assertRaises(ValueError): output_size((1000,10))
+
+
+class SelectionTests(unittest.TestCase):
+    def test_empty_invalid_and_exact_exterior(self):
+        from common.selection import polygons, apply_selection
+        image=Image.new("RGB",(40,30),"red")
+        changed=Image.new("RGB",(40,30),"blue")
+        self.assertIs(apply_selection(image,changed,[]),changed)
+        for invalid in ([[[0,0],[1,1]]], [[[0,0],[2,1],[0,1]]]):
+            with self.assertRaises(ValueError): polygons(invalid)
+        shape=[[[.25,.25],[.75,.25],[.75,.75],[.25,.75]]]
+        result=apply_selection(image,changed,polygons(shape))
+        self.assertEqual(result.getpixel((20,15)),(0,0,255))
+        self.assertEqual(result.getpixel((2,2)),(255,0,0))

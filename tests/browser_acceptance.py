@@ -28,6 +28,12 @@ def run():
         page.set_viewport_size({"width":390,"height":844})
         page.locator("#pick").set_input_files({"name":"test.png","mimeType":"image/png","buffer":stream.getvalue()})
         expect(page.locator("#dimensions")).to_contain_text("1248×832")
+        page.locator("#area summary").click()
+        page.locator("#draw").click()
+        for x,y in [(30,25),(85,24),(70,80)]:
+            page.locator("#outline").click(position={"x":x,"y":y})
+        page.locator("#closeShape").click()
+        expect(page.locator("#vertices")).to_contain_text("1")
         page.locator("#prompt").fill("Change red to blue")
         page.locator("#improve").click()
         expect(page.locator("#prompt")).to_have_value("Change red to blue")

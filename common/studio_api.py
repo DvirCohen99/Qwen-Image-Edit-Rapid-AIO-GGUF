@@ -150,7 +150,7 @@ def build_api(jobs, password, assets, secure=True, release=None):
 
     @app.get("/{name}")
     def asset(name: str):
-        if name not in {"studio.css", "studio.js", "history.js", "sw.js", "manifest.webmanifest", "icon.png", "icon512.png"}:
+        if name not in {"studio.css", "studio.js", "history.js", "selection.js", "sw.js", "manifest.webmanifest", "icon.png", "icon512.png"}:
             raise HTTPException(404)
         return FileResponse(asset_dir / name)
 

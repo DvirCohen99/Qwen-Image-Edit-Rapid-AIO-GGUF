@@ -97,6 +97,7 @@ jobs:
         id: gate
         run: |
           if git log -1 --format=%s | grep -Fq '[verify one GPU edit]'; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
+          if git log -1 --format=%s | grep -Fq '[review photo suite]'; then echo "grid=1" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.run == 'true' && github.run_attempt == 1
         with:
@@ -119,6 +120,7 @@ jobs:
           MODAL_CPU: ${{ vars.MODAL_CPU }}
           MODAL_GPU_IDLE_SECONDS: ${{ vars.MODAL_GPU_IDLE_SECONDS }}
           STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
+          STUDIO_QA_GRID: ${{ steps.gate.outputs.grid }}
         run: |
           test -n "$MODAL_AUTH_TOKEN"
           test "${MODAL_GPU:-L40S}" = L40S

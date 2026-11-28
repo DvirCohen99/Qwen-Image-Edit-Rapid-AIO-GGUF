@@ -2,6 +2,11 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      deploy_space:
+        description: Also deploy the legacy Hugging Face Space
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -63,11 +68,14 @@ jobs:
             echo "::error::Could not find the endpoint URL in modal deploy output"
             exit 1
           fi
+          curl --fail --silent --show-error --retry 4 "$URL/health" | python -c 'import json,os,sys; assert json.load(sys.stdin)["release"]==os.environ["GITHUB_SHA"]'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/session")" = 401
           echo "endpoint_url=$URL" >> "$GITHUB_OUTPUT"
           echo "### Modal backend deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-space:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_space
     name: Deploy standalone ZeroGPU Space to Hugging Face
     runs-on: ubuntu-latest
     env:

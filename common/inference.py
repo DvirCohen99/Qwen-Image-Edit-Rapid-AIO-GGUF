@@ -31,6 +31,9 @@ DEFAULT_MODEL_URL = (
 )
 DEFAULT_BASE_REPO = "Qwen/Qwen-Image-Edit-2511"
 
+BASE_REVISION = "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
+AIO_REVISION = "691024f438640508f8aa86414863fc15edfb8a84"
+
 MAX_IMAGES_IN = 3
 MAX_IMAGES_OUT = 4
 MAX_STEPS = 28
@@ -75,9 +78,12 @@ def _load_transformer(model_url: str, base_repo: str):
     from safetensors import safe_open
 
     repo_id, revision, filename = _parse_hf_url(model_url)
+    if repo_id == "Phr00t/Qwen-Image-Edit-Rapid-AIO" and revision == "main" and filename == _parse_hf_url(DEFAULT_MODEL_URL)[2]:
+        revision = AIO_REVISION
     path = hf_hub_download(repo_id, filename, revision=revision)
 
-    config = QwenImageTransformer2DModel.load_config(base_repo, subfolder="transformer")
+    config = QwenImageTransformer2DModel.load_config(base_repo, subfolder="transformer",
+                                                     revision=BASE_REVISION if base_repo == DEFAULT_BASE_REPO else None)
     with init_empty_weights(include_buffers=False):
         transformer = QwenImageTransformer2DModel.from_config(config)
 
@@ -145,7 +151,8 @@ def load_pipeline(device: str = "cuda"):
 
     transformer = _load_transformer(model_url, base_repo)
     pipe = QwenImageEditPlusPipeline.from_pretrained(
-        base_repo, transformer=transformer, torch_dtype=torch.bfloat16
+        base_repo, transformer=transformer, torch_dtype=torch.bfloat16,
+        revision=BASE_REVISION if base_repo == DEFAULT_BASE_REPO else None
     )
     if os.environ.get("LOW_VRAM", "").strip().lower() in {"1", "true", "yes", "on"}:
         pipe.enable_model_cpu_offload()

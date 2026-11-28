@@ -54,16 +54,16 @@ web_secret = modal.Secret.from_dict(
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install(
-        "torch>=2.5.0",
-        "torchvision",
-        "diffusers>=0.36.0",
-        "transformers>=4.55.0",
-        "accelerate>=1.2.0",
-        "gguf>=0.13.0",
-        "safetensors>=0.4.5",
+        "torch==2.15.0",
+        "torchvision==0.29.2",
+        "diffusers==0.43.0",
+        "transformers==5.24.1",
+        "accelerate==1.16.0",
+        "gguf==0.19.0",
+        "safetensors==0.8.0",
         "sentencepiece",
-        "pillow",
-        "huggingface_hub",
+        "pillow==13.0.0",
+        "huggingface_hub==2.5.0",
     )
     .env({"HF_HOME": CACHE_DIR})
     .add_local_python_source("common")
@@ -144,7 +144,10 @@ class Model:
             progress=(lambda stage, **info: report(key, stage, **info)) if key else None,
         )
         report(key, "saving")
-        return {"images": [pil_to_b64(img) for img in outputs], "seed": seed}
+        if payload.get("selection"):
+            from common.selection import apply_selection
+            outputs = [apply_selection(images[0], img, payload["selection"]) for img in outputs]
+        return {"images": [pil_to_b64(img) for img in outputs], "sizes": [list(img.size) for img in outputs], "seed": seed}
 
     @modal.method()
     def benchmark(self, payload: dict) -> dict:
@@ -164,7 +167,7 @@ class Model:
         start = time.monotonic()
         result = self._generate(payload, key)
         torch.cuda.synchronize()
-        from common.imgcodec import b64_to_pil
+        from common.inference import DEFAULT_MODEL_URL, _parse_hf_url
         properties = torch.cuda.get_device_properties(0)
         result["metrics"] = {
             "gpu": properties.name,
@@ -177,12 +180,12 @@ class Model:
             "cpu_peak_rss_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20,
             "packages": {name: importlib.metadata.version(name) for name in
                          ("diffusers", "transformers", "accelerate", "torchvision", "safetensors", "pillow", "gguf", "huggingface-hub")},
-            "model": os.getenv("MODEL_URL") or os.getenv("GGUF_URL") or "Phr00t v23 FP8",
+            "model": _parse_hf_url(os.getenv("MODEL_URL") or os.getenv("GGUF_URL") or DEFAULT_MODEL_URL)[2],
             "base": os.getenv("BASE_REPO") or "Qwen/Qwen-Image-Edit-2511",
             "torch": str(torch.__version__),
             "cuda": str(torch.version.cuda),
             "scheduler": type(self.pipe.scheduler).__name__,
-            "sizes": [list(b64_to_pil(x, output=True).size) for x in result["images"]],
+            "sizes": result.pop("sizes"),
         }
         return result
 

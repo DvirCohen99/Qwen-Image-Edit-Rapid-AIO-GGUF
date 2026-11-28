@@ -80,3 +80,7 @@ def run(endpoint, password, revision):
     comparison.thumbnail((768,256))
     comparison.save(buf,format="WEBP",quality=75)
     print("FIXTURE_PREVIEW_WEBP",base64.b64encode(buf.getvalue()).decode())
+    import os
+    if os.getenv("STUDIO_QA_GRID") == "1":
+        from scripts.visual_suite import examine
+        examine(api,endpoint,root)

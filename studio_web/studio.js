@@ -1,4 +1,5 @@
 import {database} from './history.js';
+import {selection} from './selection.js';
 const $ = id => document.getElementById(id);
 const hide = (id, hidden = true) => { $(id).hidden = hidden; };
 const say = (id, message) => { $(id).textContent = message || ''; };
@@ -72,6 +73,7 @@ function dimensions(w,h) {
   return [w,h,...[w,h].map(n=>Math.max(16,16*Math.round(n*factor/16)))];
 }
 function renderFiles() {
+  selection.primary(files[0]);
   revoke(previews);previews=files.map(f=>url(f.blob));$('files').replaceChildren();
   hide('preview',!files.length);hide('empty',!!files.length);
   if(files.length) $('preview').src=previews[0]; else $('preview').removeAttribute('src');
@@ -107,7 +109,7 @@ $('stage').ondragover=e=>e.preventDefault();
 $('stage').ondrop=e=>{e.preventDefault();if(!busy)void add(e.dataTransfer.files);};
 function options() {
   for(const id of ['steps','count','cfg','seed']) if(!$(id).checkValidity() || (id!=='seed' && !$(id).value)) throw new Error('בדוק את ההגדרות המתקדמות.');
-  return {prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
+  return {selection:selection.value(),prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
 }
 function encode(blob) {return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=()=>rej(new Error('קריאת קובץ נכשלה'));r.readAsDataURL(blob);});}
 function post(job, payload) {return new Promise((resolve,reject)=>{
@@ -196,12 +198,12 @@ async function reuse(source,variation=false){
   files=source?[...job.files]:[await inspect(job.outputs[index])];loadOptions(job);
   if(!variation){$('prompt').value=source?job.options.prompt:'';$('prompt').oninput();}
   else $('seed').value='';
-  renderFiles();localStorage.removeItem(idKey);hide('result');reveal('media');
+  renderFiles();if(source)selection.restore(job.options.selection||[]);localStorage.removeItem(idKey);hide('result');reveal('media');
   if(variation)await submit();else $('prompt').focus();
 }
 $('continue').onclick=()=>reuse(false).catch(fail);$('original').onclick=()=>reuse(true).catch(fail);
 $('variation').onclick=()=>reuse(true,true).catch(fail);
-$('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
+$('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();selection.restore(displayed.options.selection||[]);$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
 $('openHistory').onclick=async()=>{
   try {const jobs=(await database('getAll')).sort((a,b)=>b.created-a.created);$('entries').replaceChildren();
     for(const job of jobs){const row=document.createElement('div');row.className='entry';
@@ -217,7 +219,7 @@ $('openHistory').onclick=async()=>{
   }catch(e){fail(e);}
 };
 $('closeHistory').onclick=()=>$('history').close();
-function connectivity(){hide('network',false);say('network',navigator.onLine?'החיבור חזר.':'אין חיבור לאינטרנט. המשימה שכבר התקבלה ממשיכה בשרת.');if(navigator.onLine)poll();}
+function connectivity(){hide('network',false);say('network',navigator.onLine?'החיבור חזר.':'אין חיבור לאינטרנט. המשימה שכבר התקבלה ממשיכה בשרת.');if(navigator.onLine){if(!$('login').hidden){api('/session').then(enter).catch(()=>{});}else poll();}}
 window.addEventListener('online',connectivity);window.addEventListener('offline',connectivity);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});

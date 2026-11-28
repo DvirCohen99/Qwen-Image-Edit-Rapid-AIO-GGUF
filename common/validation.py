@@ -1,6 +1,7 @@
 """Validate all public inference inputs before spending GPU time."""
 import math
 import random
+from common.selection import polygons
 from common.photo_policy import validate_edit_intent
 from common.imgcodec import b64_to_pil, pil_to_b64, output_size
 
@@ -39,7 +40,7 @@ def validate_payload(payload):
     if seed is None:
         seed = random.randint(0, MAX_SEED)
     return {
-        "prompt": prompt.strip(), "images": images,
+        "prompt": prompt.strip(), "images": images, "selection": polygons(payload.get("selection")),
         "negative_prompt": negative.strip() or " ",
         "seed": _number(seed, "seed", 0, MAX_SEED, True),
         "true_cfg_scale": _number(payload.get("true_cfg_scale", 1.0), "true_cfg_scale", 1, 10),

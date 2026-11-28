@@ -26,7 +26,11 @@ class StudioTests(unittest.TestCase):
             else:
                 self.fail("Edit did not finish")
             self.assertEqual(state[0][0].getpixel((0, 0)), (0, 0, 255))
-            before, after, _ = callbacks["compare"](job, "0")
+            slider, side, before, after, panel = callbacks["compare_slider"](job, "0")
+            self.assertTrue(slider["visible"])
+            self.assertFalse(side["visible"])
+            self.assertTrue(panel["visible"])
+            self.assertEqual(slider["value"][0].size, slider["value"][1].size)
             self.assertEqual(before.getpixel((0, 0)), (255, 0, 0))
             self.assertEqual(after.getpixel((0, 0)), (0, 0, 255))
             self.assertEqual(callbacks["reuse"](job, "0")[0][0].size, (32, 24))

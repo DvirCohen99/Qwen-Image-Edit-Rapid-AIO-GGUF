@@ -41,15 +41,22 @@ def examine(api, endpoint, root):
                      true_cfg_scale=1,num_images=1,selection=selection or [])
         response=api.post(url,json=payload,timeout=90)
         response.raise_for_status()
-        deadline=time.monotonic()+240
+        deadline=time.monotonic()+900
+        last=None
         while time.monotonic()<deadline:
             response=api.get(url,timeout=60)
             response.raise_for_status()
             state=response.json()
+            marker=(state["stage"], state.get("completed"))
+            if marker != last:
+                print("CASE_STATE",name,marker,flush=True)
+                last=marker
             if state["stage"]=="done":break
             if state["stage"] in ("failed","cancelled"):raise RuntimeError((name,state["stage"]))
-            time.sleep(.6)
-        else:raise TimeoutError(name)
+            time.sleep(2)
+        else:
+            (root/(name+"-unfinished.json")).write_text(json.dumps({"job":key,"last_state":last},indent=2))
+            raise TimeoutError(f"{name}: last observed stage {last}; do not resubmit automatically")
         for _ in range(15):
             response=api.get(url+"/output/0",timeout=45)
             if response.status_code!=425:break
@@ -61,6 +68,7 @@ def examine(api, endpoint, root):
             im.load()
             sheet(name,source,im,root)
         durations.append(dict(case=name,seconds=state["seconds"],metrics=state["metrics"]))
+        (root/"visual-metrics.json").write_text(json.dumps(durations,indent=2))
         return path
     cup=[[[.284,.29],[.309,.38],[.35,.45],[.40,.49],[.49,.51],[.56,.48],[.62,.405],[.674,.28],
           [.66,.43],[.63,.51],[.59,.575],[.54,.622],[.485,.65],[.415,.636],[.363,.584],[.32,.49]],

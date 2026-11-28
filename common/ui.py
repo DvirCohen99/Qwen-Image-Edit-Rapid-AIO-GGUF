@@ -39,6 +39,7 @@ CSS = """
 """
 
 TEMPLATES = {
+    "ריאליזם צילומי": "Make this look like a natural photograph with realistic materials, fine texture, consistent shadows, reflections and perspective. Preserve the original subject and composition. Avoid artificial smoothing or exaggerated sharpening.",
     "תאורה טבעית": "Adjust the lighting to soft, natural daylight while preserving the composition and details.",
     "החלפת רקע": "Replace the background with [describe background]. Keep the main subject and perspective unchanged.",
     "שיפור תמונה": "Improve color balance, natural textures and clarity while preserving the original details.",
@@ -47,8 +48,12 @@ TEMPLATES = {
 
 
 def _to_pil_list(gallery):
-    return [item[0] if isinstance(item, (tuple, list)) else item
-            for item in gallery or [] if item is not None][:MAX_IMAGES_IN]
+    images = []
+    for item in gallery or []:
+        image = item[0] if isinstance(item, (tuple, list)) and item else item
+        if image is not None:
+            images.append(image)
+    return images[:MAX_IMAGES_IN]
 
 
 def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
@@ -189,7 +194,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                     templates = gr.Dropdown(choices=list(TEMPLATES), value=None,
                                             label="תבניות מהירות (מחליפות את ההוראה)", interactive=True)
                     run_button = gr.Button("ערוך תמונה", variant="primary", elem_id="edit-button")
-                    gr.Markdown("ברירת מחדל חסכונית: תמונה אחת · 4 צעדים · ללא יצירה אוטומטית.", elem_classes="hebrew")
+                    gr.Markdown("תמונה אחת · 4 צעדים · ללא יצירה אוטומטית. יותר צעדים אינם בהכרח איכותיים יותר במודל הזה.", elem_classes="hebrew")
                     with gr.Accordion("הגדרות מתקדמות", open=False):
                         num_inference_steps = gr.Slider(1, 28, value=4, step=1,
                             label="צעדי עיבוד (מומלץ להתחיל ב-4)")
@@ -205,6 +210,8 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                                         height=460, format="png", object_fit="contain",
                                         elem_id="result-gallery", interactive=False)
                     metadata = gr.Markdown("")
+                    with gr.Accordion("בדיקת ריאליזם", open=False):
+                        gr.Markdown("השווה למקור: פרטים ומרקמים טבעיים, תאורה וצללים עקביים, פרופורציות ופרספקטיבה, דיוק בהוראה ושימור אזורים שלא התבקשו להשתנות. אין דירוג מלאכותי אוטומטי של איכות.", elem_classes="hebrew")
                     selection = gr.Dropdown(choices=[], value=None, label="בחירת תוצאה", interactive=False)
                     with gr.Row(elem_id="result-actions"):
                         reuse_button = gr.Button("המשך לערוך", interactive=False)

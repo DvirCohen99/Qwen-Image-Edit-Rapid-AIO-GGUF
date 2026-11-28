@@ -1,6 +1,11 @@
 name: Modal GPU smoke test
 on:
   workflow_dispatch:
+    inputs:
+      approve_one_gpu_edit:
+        description: Explicitly authorize one GPU edit (consumes free credit)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -8,8 +13,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   smoke:
+    if: inputs.approve_one_gpu_edit && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 12
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
@@ -49,7 +55,7 @@ jobs:
       - name: One ephemeral GPU inference, no deployment
         run: |
           set -o pipefail
-          timeout --signal=INT --kill-after=30s 28m python scripts/modal_env.py modal run modal_app.py::benchmark --image-path smoke-input.png --prompt "Change the red sphere to a blue sphere while preserving the composition and lighting" --steps 4 --seed 42 --output-dir benchmark-results
+          timeout --signal=INT --kill-after=30s 10m python scripts/modal_env.py modal run modal_app.py::benchmark --image-path smoke-input.png --prompt "Change the red sphere to a blue sphere while preserving the composition and lighting" --steps 4 --seed 42 --output-dir benchmark-results
       - name: Verify result and metrics
         run: |
           python - <<'PY'
@@ -66,7 +72,7 @@ jobs:
           print(json.dumps(metrics, indent=2))
           PY
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: always() && hashFiles('benchmark-results/*.json') != ''
         with:
           name: modal-smoke-metrics
           path: benchmark-results/

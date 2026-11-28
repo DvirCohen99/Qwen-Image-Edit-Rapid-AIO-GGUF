@@ -44,7 +44,7 @@ def make_remote_edit_fn():
         )
         if resp.status_code != 200:
             raise RuntimeError(f"backend returned {resp.status_code}: {resp.text[:300]}")
-        return [b64_to_pil(s) for s in resp.json()["images"]]
+        return [b64_to_pil(s, output=True) for s in resp.json()["images"]]
 
     return edit_fn
 

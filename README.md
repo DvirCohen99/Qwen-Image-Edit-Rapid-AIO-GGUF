@@ -53,7 +53,7 @@ The Modal studio signs a 24-hour, HttpOnly, Secure, same-site session cookie aft
 
 A push to main deploys the studio to Modal. A manual workflow dispatch can additionally deploy the legacy Space. The Modal deployment step checks that the live health endpoint reports the deployed commit and that anonymous access is denied. Opening the page or reading health does not allocate a GPU.
 
-The first request loads the weights from the persistent HF cache or downloads them if missing. The GPU has a five-second configured idle window by default. Actual shutdown time and startup are billable. Automatic warmup is disabled.
+The first request loads the weights from the persistent HF cache or downloads them if missing. The GPU has a 30-second configured idle window by default. Actual shutdown time and startup are billable. Automatic warmup is disabled.
 
 ### Optional repository *variables*
 
@@ -114,7 +114,7 @@ The authenticated jobs endpoint accepts an immutable 32-lowercase-hex request ID
 
 ## Verification and rollback
 
-CPU tests exercise concurrent requests, cancellation, reconnect, quota admission, corrupt files, unauthorized requests, EXIF and lossless output. Browser tests check six widths, submission, refresh, offline recovery, comparison, reuse and downloads. The release check is opt-in per commit and reads current workspace billing before one end-to-end GPU request. It stores the source, result, visual comparison, revision and measured timings as an Actions artifact. An additional explicit photo-suite marker runs fixed-seed visual comparisons on licensed and synthetic inputs after another allowance check. A re-run of the CI job never automatically repeats paid inference.
+CPU tests exercise concurrent requests, cancellation, reconnect, quota admission, corrupt files, unauthorized requests, EXIF and lossless output. Browser tests check six widths, submission, refresh, offline recovery, comparison, reuse and downloads. Pull-request checks use CPU/browser fixtures only (plus a read-only billing inquiry). The manual Modal GPU smoke workflow requires an explicit one-edit approval, never runs automatically or on a rerun, and checks the remaining allowance. Do not run the full visual suite automatically. The prior end-to-end GPU run and its review images are retained in Actions run 46180352223. The test stopped during a reference-image cold start; multi-image GPU inference remains experimental. The existing single-image path is the release baseline.
 
 Generate the twelve visual test cases with `python scripts/quality_cases.py /tmp/qwen-qa` (requires scikit-image 0.25.2 and Pillow). The coffee photograph is CC0 by Rachel Michetti, courtesy of Pikolo Espresso Bar. The additional fixtures are local derivatives or generated swatches. Portrait testing takes an explicitly permission-cleared source via `--consented-portrait`. For a repeat edit, use the actual output of the color case. Change just one setting between A/B runs and keep the input, prompt and seed fixed. Rate each applicable category from 1–5 only after viewing the full-size PNGs. Portrait weights are realism 30%, identity 25%, instruction 20%, details 15%, anatomy 10%. For still life use realism 45%, instruction 30%, details 25%. Record missing cases as untested.
 
@@ -123,3 +123,17 @@ The Modal workspace usage limit and net spend limit govern the bill. A zero net 
 For rollback, select the last known-good deployment in Modal → App → Deployment History → Rollback. Revert the release in GitHub before the next deploy. Check the live `/health` revision, anonymous denial on `/v1/jobs/<id>`, and verify the login page. Reverting the deployment does not require deleting the model cache or generated files.
 
 References: [Phr00t v23](https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO), [Qwen 2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511), [Diffusers pipeline](https://huggingface.co/docs/diffusers/api/pipelines/qwenimage), [GGUF](https://huggingface.co/docs/diffusers/quantization/gguf), [Modal jobs](https://modal.com/docs/guide/job-queue), [budgets](https://modal.com/docs/guide/budgets), [pricing](https://modal.com/pricing), [rollback](https://modal.com/docs/guide/managing-deployments), [QA photo license](https://scikit-image.org/docs/0.25.x/api/skimage.data.html#skimage.data.coffee).
+
+## מדריך שימוש מהטלפון
+
+1. פתח את כתובת הסטודיו המופיעה בסיכום של Deploy ב-GitHub Actions. הכנס את סיסמת הסטודיו שכבר הוגדרה (MODAL_AUTH_TOKEN). אין להעתיק את המפתח לצ'אט או לשתף אותו.
+2. באנדרואיד ב-Chrome או Brave, פתח את תפריט הדפדפן ובחר הוספה למסך הבית או התקנת אפליקציה, אם האפשרות זמינה.
+3. בחר צילום אחד. כתוב שינוי יחיד ומדויק; לדוגמה: "Change only the blue shirt to olive green. Preserve the original fabric texture, pose, face, lighting and background." אל תתאר פרטים שאינם קיימים בתמונה. הוראות באנגלית הן נקודת פתיחה טובה; איכות עברית לא נמדדה.
+4. כדי להגן על אזורים שלא התבקשו להשתנות, פתח עריכה באזור מסומן, הקש סביב האזור וסגור את המצולע. השינוי משולב עם המקור מחוץ למצולע ברזולוציית הפלט; קצה בחירה לא מדויק עלול ליצור תפרים.
+5. השאר 4 צעדים, CFG 1 ותוצאה אחת להתחלה. אל תפעיל וריאציות רבות. אשר רשות שימוש ולחץ עריכת התמונה פעם אחת. הטעינה והשלבים מדווחים מהשרת; אפשר לעבור לאפליקציה אחרת ולחזור באותו דפדפן. זמן ההפעלה הקרה משתנה, ואין לשלוח שוב רק בגלל המתנה ארוכה.
+6. בדוק את התוצאה עם מחוון השוואה וזום. הורד PNG או המשך לערוך. שמור את ה-Seed כדי להשוות שינוי הגדרה אחד בכל פעם. התוצאה היא בערך 1 מגה-פיקסל, לא רזולוציית המקור.
+7. תמונות ייחוס הן ניסיוניות; התחל בתמונה יחידה. אם תרצה לנסות ייחוס, הוסף תמונה שנייה והסבר במפורש מה לקחת ממנה. אין הבטחה לשימור זהות מושלם. אין צורך להריץ שוב את בדיקות ה-GPU כדי להשתמש בסטודיו.
+
+### Prior visual review (no new GPU calls)
+
+On the retained low-resolution comparison sheets from Actions run 46180352223, background replacement, object addition/removal and localized selection looked convincing. Whole-image color edits also changed the saucer; the prompt's mention of nonexistent latte art introduced a new detail. Six steps did not establish an advantage over four. Exposure enhancement sometimes produced washed-out images. Portrait identity, repeat-edit fidelity, multi-reference inference and higher-step quality are not validated. Use these observations as limitations, not an automatic quality score.

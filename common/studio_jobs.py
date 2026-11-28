@@ -42,7 +42,7 @@ class StudioJobs:
                       ("done", "failed", "cancelled", "expired")]
             if len(active) >= 4:
                 raise JobError(429, "התור מלא. אפשר לנסות שוב לאחר שעריכה תסתיים.")
-            base = {"created": now, "digest": digest, "seed": payload["seed"]}
+            base = {"created": now, "digest": digest, "seed": payload["seed"], "inputs": len(payload["images"])}
             if not self.records.put(key, base, skip_if_exists=True):
                 existing = self.records.get(key)
                 if existing["digest"] != digest:
@@ -63,7 +63,7 @@ class StudioJobs:
                 return {"stage": "expired"}
             raise JobError(404, "העריכה אינה זמינה עוד")
         event = self.records.get("progress/" + key, {})
-        state = {"id": key, "created": base["created"], "seed": base["seed"], "stage": "queued", **event}
+        state = {"id": key, "created": base["created"], "seed": base["seed"], "inputs": base.get("inputs", 1), "stage": "queued", **event}
         if self.records.get("decision/" + key) == "cancel":
             state["stage"] = "cancelled"
         if state["stage"] not in ("done", "cancelled", "failed"):
@@ -86,7 +86,7 @@ class StudioJobs:
             raise JobError(409, "התוצאה עדיין אינה זמינה")
         call_id = self.records.get("call/" + key)
         if not call_id:
-            raise JobError(503, "השרת משלים את שמירת התוצאה")
+            raise JobError(425, "השרת משלים את שמירת התוצאה")
         try:
             return self.result(call_id)
         except TimeoutError as exc:

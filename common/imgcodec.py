@@ -3,7 +3,7 @@
 import base64
 import io
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageCms
 
 MAX_INPUT_SIDE = 2048
 MAX_IMAGE_PIXELS = 25_000_000
@@ -16,7 +16,24 @@ def pil_to_b64(img: Image.Image, format: str = "PNG") -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def b64_to_pil(data: str) -> Image.Image:
+def normalize_input(img: Image.Image) -> Image.Image:
+    """Honor camera orientation and convert tagged colors to sRGB."""
+    if img.width * img.height > MAX_IMAGE_PIXELS:
+        raise ValueError("Image exceeds pixel limit")
+    img = ImageOps.exif_transpose(img)
+    profile = img.info.get("icc_profile")
+    if profile:
+        try:
+            img = ImageCms.profileToProfile(img, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                            ImageCms.createProfile("sRGB"), outputMode="RGB")
+        except (OSError, ValueError, ImageCms.PyCMSError):
+            img = img.convert("RGB")
+    else:
+        img = img.convert("RGB")
+    return limit_size(img)
+
+
+def b64_to_pil(data: str, *, output: bool = False) -> Image.Image:
     if not isinstance(data, str) or len(data) > MAX_ENCODED_BYTES:
         raise ValueError("Invalid or oversized image payload")
     try:
@@ -30,7 +47,8 @@ def b64_to_pil(data: str) -> Image.Image:
                 raise ValueError("Image exceeds pixel limit")
             if img.format not in ("PNG", "JPEG", "WEBP"):
                 raise ValueError("Only PNG, JPEG and WebP are supported")
-            return limit_size(ImageOps.exif_transpose(img).convert("RGB"))
+            # Generated images must not be resampled or color-converted a second time.
+            return img.copy() if output else normalize_input(img)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid, unsupported or oversized image") from exc
 

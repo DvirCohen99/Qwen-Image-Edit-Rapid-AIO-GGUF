@@ -30,6 +30,11 @@ import modal
 APP_NAME = "qwen-image-edit-rapid"
 CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
+GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
+GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
+GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "120")
+if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
+    raise ValueError("Invalid Modal resource configuration")
 
 MAX_SEED = 2**31 - 1
 
@@ -77,18 +82,31 @@ app = modal.App(APP_NAME)
     image=gpu_image,
     gpu=GPU_TYPE,
     max_containers=1,  # bound GPU cost and model concurrency
-    memory=49152,  # FP8 AIO load peaks well above the default allocation
+    cpu=GPU_CPU,
+    memory=GPU_MEMORY,  # host RAM, distinct from GPU VRAM
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
-    timeout=1800,
-    scaledown_window=300,
+    startup_timeout=3600,
+    timeout=600,
+    scaledown_window=GPU_IDLE,
 )
 class Model:
     @modal.enter()
     def load(self):
         from common.inference import load_pipeline
 
+        import logging
+        import time
+        import torch
+
+        start = time.monotonic()
         self.pipe = load_pipeline()
+        self.load_seconds = time.monotonic() - start
+        info = torch.cuda.get_device_properties(0)
+        logging.getLogger(__name__).info(
+            "Model ready: GPU=%s, VRAM=%.2f GiB, load=%.2fs",
+            info.name, info.total_memory / 2**30, self.load_seconds,
+        )
         hf_cache.commit()  # persist freshly downloaded weights right away
 
     @modal.method()
@@ -109,6 +127,29 @@ class Model:
             num_images=int(payload.get("num_images") or 1),
         )
         return {"images": [pil_to_b64(img) for img in outputs], "seed": seed}
+
+    @modal.method()
+    def benchmark(self, payload: dict) -> dict:
+        """Private diagnostic method; no public HTTP route."""
+        import time
+        import torch
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        start = time.monotonic()
+        result = self.generate.local(payload)
+        torch.cuda.synchronize()
+        properties = torch.cuda.get_device_properties(0)
+        result["metrics"] = {
+            "gpu": properties.name,
+            "vram_gib": properties.total_memory / 2**30,
+            "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+            "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+            "elapsed_seconds": time.monotonic() - start,
+            "load_seconds": self.load_seconds,
+            "torch": torch.__version__,
+            "cuda": torch.version.cuda,
+        }
+        return result
 
 
 def _validated(payload: dict) -> dict:
@@ -196,3 +237,28 @@ def warmup():
         }
     )
     print(f"warmup OK — got {len(result['images'])} image(s) back")
+
+
+@app.local_entrypoint()
+def benchmark(image_path: str, prompt: str = "Change the lighting to soft natural daylight", steps: int = 4, seed: int = 42, output_dir: str = "benchmark-results"):
+    """Run a controlled, private GPU benchmark with a user-provided test image."""
+    import json
+    from pathlib import Path
+    from PIL import Image
+    from common.imgcodec import normalize_input, pil_to_b64, b64_to_pil
+
+    with Image.open(image_path) as img:
+        image = pil_to_b64(normalize_input(img))
+    payload = _validated({"images": [image], "prompt": prompt, "seed": seed,
+                          "num_inference_steps": steps, "num_images": 1})
+    result = Model().benchmark.remote(payload)
+    folder = Path(output_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{GPU_TYPE.replace(':', '-')}-{steps}steps-{seed}"
+    for i, encoded in enumerate(result["images"]):
+        b64_to_pil(encoded, output=True).save(folder / f"{stem}-{i}.png")
+    metrics = result["metrics"]
+    metrics.update({"steps": steps, "seed": seed, "gpu_config": GPU_TYPE,
+                    "cpu": GPU_CPU, "host_memory_mib": GPU_MEMORY})
+    (folder / f"{stem}.json").write_text(json.dumps(metrics, indent=2))
+    print(json.dumps(metrics, indent=2))

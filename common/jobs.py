@@ -76,14 +76,18 @@ class JobStore:
     def get(self, job_id):
         with self.lock:
             self.prune()
-            job = self._read(job_id)
-            if job and job["status"] == "done":
-                images = []
-                for name in job.get("files", []):
-                    with Image.open(self.root / name) as img:
-                        images.append(img.copy())
-                job["images"] = images
-            return job
+            try:
+                job = self._read(job_id)
+                if job and job["status"] == "done":
+                    images = []
+                    for name in job.get("files", []):
+                        with Image.open(self.root / name) as img:
+                            images.append(img.copy())
+                    job["images"] = images
+                return job
+            except (OSError, ValueError, KeyError):
+                log.warning("Stored result could not be restored")
+                return {"status": "error", "error": "Stored result is unavailable. Submit the edit again."}
 
     def prune(self):
         with self.lock:

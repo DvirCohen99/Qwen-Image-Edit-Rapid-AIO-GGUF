@@ -39,7 +39,7 @@ import uuid
 import gradio as gr
 
 from common.jobs import JobStore, QueueFull
-from common.imgcodec import limit_size
+from common.imgcodec import normalize_input
 
 MAX_SEED = 2**31 - 1
 MAX_IMAGES_IN = 3
@@ -108,7 +108,10 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
 
         if len(prompt) > 4000 or len(negative_prompt or "") > 4000:
             raise gr.Error("Prompts must be at most 4000 characters.")
-        images = [limit_size(img.convert("RGB")) for img in images]
+        try:
+            images = [normalize_input(img) for img in images]
+        except (ValueError, OSError) as exc:
+            raise gr.Error(str(exc)) from exc
         job_id = uuid.uuid4().hex
         try:
             jobs.submit(

@@ -112,3 +112,11 @@ MODAL_ENDPOINT_URL=https://…modal.run python app.py
   Phr00t's notes: v19 is best for edit consistency, v23 for prompt adherence;
   each version has SFW and NSFW variants. Switch with the `MODEL_URL` variable.
 - Rapid settings: **4–8 steps, True CFG 1.0**, no negative prompt needed.
+
+## Reliability and operational limits
+
+- The UI accepts four active/queued jobs per web process, with one inference worker. Modal is capped at one GPU container and one web container by default.
+- Finished results are kept on private local disk for up to one hour (at most 32 finished jobs, pruned on activity). Set `JOB_STORE_DIR` to a dedicated writable persistent filesystem for same-volume restart recovery. A restart interrupts queued/running jobs; ephemeral container replacement can lose even completed results. Do not share this directory between web processes.
+- API uploads support PNG/JPEG/WebP, at most three images, 25 megapixels per image and 24 MiB of base64 text per image; inputs are resized to 2048 pixels on the longest side. Requests accept 1–28 steps, 1–4 outputs, CFG 1–10 and a valid seed. The API rejects invalid input before calling the GPU.
+- Set `MODAL_AUTH_TOKEN` for any non-public use. The Modal deployment is otherwise publicly accessible. Use an optional read-only `HF_READ_TOKEN` secret for private model downloads; the CI write token is no longer copied into the Space or Modal inference environment.
+- CPU regression tests run on PRs. GPU inference, ZeroGPU disconnection recovery and live deployment must still be smoke-tested on the target environment before production rollout.

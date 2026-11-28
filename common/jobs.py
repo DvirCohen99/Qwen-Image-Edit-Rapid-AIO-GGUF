@@ -8,7 +8,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +21,7 @@ class QueueFull(RuntimeError):
 class JobStore:
     def __init__(self, directory=None, capacity=4, ttl=3600, max_finished=32):
         self.root = Path(directory or os.environ.get("JOB_STORE_DIR") or
-                         tempfile.mkdtemp(prefix="qwen-jobs-"))
+                         Path.home() / ".cache" / "qwen-image-edit" / "jobs")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.ttl = ttl
         self.max_finished = max_finished
@@ -76,10 +75,9 @@ class JobStore:
 
     def get(self, job_id):
         with self.lock:
+            self.prune()
             job = self._read(job_id)
             if job and job["status"] == "done":
-                if time.time() - job["updated"] > self.ttl:
-                    return None
                 images = []
                 for name in job.get("files", []):
                     with Image.open(self.root / name) as img:
@@ -104,6 +102,9 @@ class JobStore:
                     for image in self.root.glob(path.stem + "-*"):
                         image.unlink(missing_ok=True)
                     path.unlink(missing_ok=True)
+
+    def close(self):
+        self.executor.shutdown(wait=True)
 
     def submit(self, job_id, seed, worker, *args):
         if not self.slots.acquire(blocking=False):

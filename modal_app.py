@@ -166,7 +166,7 @@ def web():
             "num_images": num_images,
         }
         result = Model().generate.remote(_validated(payload))
-        return [b64_to_pil(s) for s in result["images"]]
+        return [b64_to_pil(s, output=True) for s in result["images"]]
 
     demo = build_ui(edit_fn, subtitle="_Running on [Modal](https://modal.com)._")
     gradio_auth = ("user", auth_token) if auth_token else None

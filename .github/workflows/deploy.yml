@@ -22,7 +22,7 @@ jobs:
       GGUF_URL: ${{ vars.GGUF_URL }}
       BASE_REPO: ${{ vars.BASE_REPO }}
       LOW_VRAM: ${{ vars.LOW_VRAM }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
     outputs:
       endpoint_url: ${{ steps.deploy.outputs.endpoint_url }}
     steps:
@@ -73,6 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_READ_TOKEN: ${{ secrets.HF_READ_TOKEN }}
       HF_SPACE_ID: ${{ vars.HF_SPACE_ID }}
       SPACE_MODE: ${{ vars.SPACE_MODE || 'local' }}
       MODEL_URL: ${{ vars.MODEL_URL }}
@@ -106,6 +107,7 @@ jobs:
       - name: Deploy Space
         if: steps.creds.outputs.configured == 'true'
         run: |
+          set -o pipefail
           python scripts/deploy_space.py | tee space.log
           SPACE_URL=$(grep -oE 'https://huggingface.co/spaces/[^ ]+' space.log | head -n1)
           if [ -n "$SPACE_URL" ]; then

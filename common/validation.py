@@ -1,0 +1,41 @@
+"""Validate all public inference inputs before spending GPU time."""
+import math
+import random
+from common.imgcodec import b64_to_pil, pil_to_b64
+
+MAX_SEED = 2**31 - 1
+
+def _number(value, name, minimum, maximum, integer=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be numeric")
+    if not minimum <= value <= maximum or not math.isfinite(value):
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    if integer and int(value) != value:
+        raise ValueError(f"{name} must be an integer")
+    return int(value) if integer else float(value)
+
+def validate_payload(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Expected a JSON object")
+    prompt = payload.get("prompt")
+    negative = payload.get("negative_prompt", " ")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
+        raise ValueError("prompt must be 1–4000 characters")
+    if not isinstance(negative, str) or len(negative) > 4000:
+        raise ValueError("negative_prompt must be a string of at most 4000 characters")
+    images = payload.get("images")
+    if not isinstance(images, list) or not 1 <= len(images) <= 3:
+        raise ValueError("Provide 1–3 input images")
+    # Validate and normalize inputs before GPU allocation.
+    images = [pil_to_b64(b64_to_pil(img)) for img in images]
+    seed = payload.get("seed")
+    if seed is None:
+        seed = random.randint(0, MAX_SEED)
+    return {
+        "prompt": prompt.strip(), "images": images,
+        "negative_prompt": negative.strip() or " ",
+        "seed": _number(seed, "seed", 0, MAX_SEED, True),
+        "true_cfg_scale": _number(payload.get("true_cfg_scale", 1.0), "true_cfg_scale", 1, 10),
+        "num_inference_steps": _number(payload.get("num_inference_steps", 4), "num_inference_steps", 1, 28, True),
+        "num_images": _number(payload.get("num_images", 1), "num_images", 1, 4, True),
+    }

@@ -80,4 +80,10 @@ else:
     demo = build_ui(make_local_edit_fn())
 
 if __name__ == "__main__":
-    demo.launch()
+    if MODAL_ENDPOINT_URL:
+        password = os.environ.get("MODAL_AUTH_TOKEN", "").strip()
+        if not password:
+            raise RuntimeError("Remote Space requires a private Studio credential")
+        demo.launch(auth=("user", password))
+    else:
+        demo.launch()

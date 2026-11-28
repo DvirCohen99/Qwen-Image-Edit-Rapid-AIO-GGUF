@@ -72,7 +72,7 @@ gpu_image = (
 web_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("fastapi[standard]", "pillow")
-    .env({"STUDIO_RELEASE": os.getenv("GITHUB_SHA", "local")})
+    .env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local")})
     .add_local_dir("studio_web", remote_path="/studio_web")
     .add_local_python_source("common")
 )
@@ -123,10 +123,7 @@ class Model:
 
     @modal.method()
     def generate(self, payload: dict, key: str = "") -> dict:
-        if self.pipe is None:
-            report(key, "loading")
-            self.load()
-        return self._generate(payload, key)
+        return self._measured(payload, key)
 
     def _generate(self, payload: dict, key: str = "") -> dict:
         from common.imgcodec import b64_to_pil, pil_to_b64
@@ -152,14 +149,20 @@ class Model:
     @modal.method()
     def benchmark(self, payload: dict) -> dict:
         """Private diagnostic method; no public HTTP route."""
-        import time
+        return self._measured(payload)
+
+    def _measured(self, payload, key=""):
+        import resource
         import torch
-        if self.pipe is None:
+        import importlib.metadata
+        cold = self.pipe is None
+        if cold:
+            report(key, "loading")
             self.load()
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         start = time.monotonic()
-        result = self._generate(payload)
+        result = self._generate(payload, key)
         torch.cuda.synchronize()
         from common.imgcodec import b64_to_pil
         properties = torch.cuda.get_device_properties(0)
@@ -169,7 +172,13 @@ class Model:
             "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
             "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
             "elapsed_seconds": time.monotonic() - start,
-            "load_seconds": self.load_seconds,
+            "load_seconds": self.load_seconds if cold else 0.0,
+            "cold": cold,
+            "cpu_peak_rss_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20,
+            "packages": {name: importlib.metadata.version(name) for name in
+                         ("diffusers", "transformers", "accelerate", "torchvision", "safetensors", "pillow", "gguf", "huggingface-hub")},
+            "model": os.getenv("MODEL_URL") or os.getenv("GGUF_URL") or "Phr00t v23 FP8",
+            "base": os.getenv("BASE_REPO") or "Qwen/Qwen-Image-Edit-2511",
             "torch": str(torch.__version__),
             "cuda": str(torch.version.cuda),
             "scheduler": type(self.pipe.scheduler).__name__,
@@ -201,7 +210,7 @@ def process_job(payload: dict, key: str):
                    else "העיבוד בשרת נכשל.")
         report(key, "failed", error=message)
         raise
-    report(key, "done", count=len(result["images"]), seconds=round(time.monotonic() - start, 2))
+    report(key, "done", count=len(result["images"]), seconds=round(time.monotonic() - start, 2), metrics=result["metrics"])
     return result
 
 
@@ -267,3 +276,10 @@ def benchmark(image_path: str, prompt: str = "Change the lighting to soft natura
                     "cpu": GPU_CPU, "host_memory_mib": GPU_MEMORY})
     (folder / f"{stem}.json").write_text(json.dumps(metrics, indent=2))
     print(json.dumps(metrics, indent=2))
+
+
+@app.local_entrypoint()
+def acceptance():
+    """One real photo through the release HTTP surface. No automatic resubmission on failure."""
+    from scripts.acceptance import run
+    run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])

@@ -208,7 +208,7 @@ $('openHistory').onclick=async()=>{
       const title=document.createElement('p');title.textContent=job.options.prompt;
       const meta=document.createElement('small');meta.textContent=new Date(job.created).toLocaleString('he-IL')+' · '+({pending:'ממתינה',done:'הושלמה',failed:'נכשלה',cancelled:'בוטלה'}[job.status]);
       const actions=document.createElement('div');
-      if(job.outputs?.length){const open=document.createElement('button');open.textContent='פתיחה';open.disabled=busy;open.onclick=async()=>{$('history').close();await showResult(job);};actions.append(open);}
+      if(job.status==='done'){const open=document.createElement('button');open.textContent='פתיחה';open.disabled=busy;open.onclick=async()=>{$('history').close();await showResult(await database('get',job.id));};actions.append(open);}
       const del=document.createElement('button');del.textContent='מחיקה מהמכשיר';del.disabled=job.status==='pending';
       del.onclick=async()=>{await database('delete',job.id);if(localStorage.getItem(idKey)===job.id)localStorage.removeItem(idKey);
         if(displayed?.id===job.id){hide('result');displayed=null;revoke(resultUrls);resultUrls=[];}row.remove();};

@@ -50,7 +50,7 @@ class MobileApiTests(unittest.TestCase):
 
     def test_malformed_before_gpu(self):
         self.login()
-        for data in ({"images":["invalid"]}, {"images":["eA=="], "prompt":"a"}, {"images":[pil_to_b64(Image.new("RGB",(1,80)))],"prompt":"a"}):
+        for data in ({"images":[self.image],"prompt":"undress her"}, {"images":["invalid"]}, {"images":["eA=="], "prompt":"a"}, {"images":[pil_to_b64(Image.new("RGB",(1,80)))],"prompt":"a"}):
             self.assertEqual(self.web.post(self.path,json=data).status_code,422)
         self.assertFalse(self.calls)
 

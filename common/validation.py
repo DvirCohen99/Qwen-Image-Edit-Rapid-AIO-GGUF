@@ -1,6 +1,7 @@
 """Validate all public inference inputs before spending GPU time."""
 import math
 import random
+from common.photo_policy import validate_edit_intent
 from common.imgcodec import b64_to_pil, pil_to_b64, output_size
 
 MAX_SEED = 2**31 - 1
@@ -23,6 +24,7 @@ def validate_payload(payload):
         raise ValueError("prompt must be 1–4000 characters")
     if not isinstance(negative, str) or len(negative) > 4000:
         raise ValueError("negative_prompt must be a string of at most 4000 characters")
+    validate_edit_intent(prompt)
     images = payload.get("images")
     if not isinstance(images, list) or not 1 <= len(images) <= 3:
         raise ValueError("Provide 1–3 input images")

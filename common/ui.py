@@ -176,12 +176,6 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         _, image = selected_image(job_id, selection)
         return [image], "", True, gr.update(visible=False), "התוצאה נטענה כתמונת מקור. כתוב הוראת עריכה חדשה."
 
-    def compare(job_id, selection):
-        job, image = selected_image(job_id, selection, include_source=True)
-        if job.get("source") is None:
-            raise gr.Error("תמונת המקור של העריכה אינה זמינה.")
-        return job["source"], image, gr.update(visible=True)
-
     def compare_slider(job_id, selection):
         job, image = selected_image(job_id, selection, include_source=True)
         source = job.get("source")
@@ -189,13 +183,13 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
             raise gr.Error("תמונת המקור אינה זמינה.")
         # No stretch or cropping. Different aspect ratios are compared side by side.
         if abs(source.width / source.height - image.width / image.height) > .01:
-            return gr.update(value=None, visible=False), gr.update(visible=True), source, image
+            return gr.update(value=None, visible=False), gr.update(visible=True), source, image, gr.update(visible=True)
         # Resample only the comparison preview; downloads stay untouched.
         preview = source.resize(image.size, Image.Resampling.LANCZOS) if source.size != image.size else source
-        return gr.update(value=(preview, image), visible=True), gr.update(visible=False), source, image
+        return gr.update(value=(preview, image), visible=True), gr.update(visible=False), source, image, gr.update(visible=True)
 
     def gallery_selection(evt: gr.SelectData):
-        if isinstance(evt.index, int) and evt.index >= 0:
+        if evt.selected and isinstance(evt.index, int) and evt.index >= 0:
             return str(evt.index)
         return gr.update()
 
@@ -278,8 +272,8 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         reuse_button.click(fn=reuse, inputs=[job_state, selection],
                            outputs=[input_gallery, prompt, randomize_seed, comparison, status])
         result.select(fn=gallery_selection, inputs=None, outputs=[selection], queue=False)
-        compare_button.click(fn=compare, inputs=[job_state, selection], outputs=[before, after, comparison]).then(
-            fn=compare_slider, inputs=[job_state, selection], outputs=[slider, side_by_side, before, after])
+        compare_button.click(fn=compare_slider, inputs=[job_state, selection],
+                             outputs=[slider, side_by_side, before, after, comparison])
         close_compare.click(fn=lambda: gr.update(visible=False), outputs=[comparison], queue=False)
         reset_button.click(fn=new_edit, inputs=[job_state],
                            outputs=[job_state, input_gallery, prompt, result, selection,

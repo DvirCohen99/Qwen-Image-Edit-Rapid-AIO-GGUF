@@ -32,7 +32,7 @@ CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
 GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
 GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
-GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "120")
+GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "60")
 if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
     raise ValueError("Invalid Modal resource configuration")
 
@@ -81,6 +81,7 @@ app = modal.App(APP_NAME)
 @app.cls(
     image=gpu_image,
     gpu=GPU_TYPE,
+    min_containers=0,
     max_containers=1,  # bound GPU cost and model concurrency
     cpu=GPU_CPU,
     memory=GPU_MEMORY,  # host RAM, distinct from GPU VRAM
@@ -111,6 +112,9 @@ class Model:
 
     @modal.method()
     def generate(self, payload: dict) -> dict:
+        return self._generate(payload)
+
+    def _generate(self, payload: dict) -> dict:
         from common.imgcodec import b64_to_pil, pil_to_b64
         from common.inference import run_edit
 
@@ -136,7 +140,7 @@ class Model:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         start = time.monotonic()
-        result = self.generate.local(payload)
+        result = self._generate(payload)
         torch.cuda.synchronize()
         properties = torch.cuda.get_device_properties(0)
         result["metrics"] = {
@@ -159,10 +163,13 @@ def _validated(payload: dict) -> dict:
 
 @app.function(
     image=web_image,
+    min_containers=0,
     max_containers=1,  # UI job cache is process-local
+    cpu=0.5,
+    memory=1024,
     secrets=[web_secret],
     timeout=1800,
-    scaledown_window=300,
+    scaledown_window=60,
 )
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
@@ -173,7 +180,9 @@ def web():
     from common.imgcodec import b64_to_pil, pil_to_b64
     from common.ui import build_ui
 
-    auth_token = os.environ.get("MODAL_AUTH_TOKEN", "")
+    auth_token = os.environ.get("MODAL_AUTH_TOKEN", "").strip()
+    if not auth_token:
+        raise RuntimeError("Set MODAL_AUTH_TOKEN before deploying to protect your compute quota.")
     api = fastapi.FastAPI(title="Qwen Image Edit Rapid AIO GGUF")
 
     @api.get("/health")

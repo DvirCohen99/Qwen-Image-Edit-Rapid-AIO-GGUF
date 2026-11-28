@@ -49,7 +49,7 @@ def _load_transformer(model_url: str, base_repo: str):
     import torch
     from diffusers import QwenImageTransformer2DModel
 
-    if model_url.endswith(".gguf"):
+    if _parse_hf_url(model_url)[2].lower().endswith(".gguf"):
         from diffusers import GGUFQuantizationConfig
 
         return QwenImageTransformer2DModel.from_single_file(
@@ -136,13 +136,13 @@ def load_pipeline(device: str = "cuda"):
         or os.environ.get("GGUF_URL")
         or DEFAULT_MODEL_URL
     )
-    base_repo = os.environ.get("BASE_REPO", DEFAULT_BASE_REPO)
+    base_repo = os.environ.get("BASE_REPO") or DEFAULT_BASE_REPO
 
     transformer = _load_transformer(model_url, base_repo)
     pipe = QwenImageEditPlusPipeline.from_pretrained(
         base_repo, transformer=transformer, torch_dtype=torch.bfloat16
     )
-    if os.environ.get("LOW_VRAM"):
+    if os.environ.get("LOW_VRAM", "").strip().lower() in {"1", "true", "yes", "on"}:
         pipe.enable_model_cpu_offload()
     else:
         pipe.to(device)

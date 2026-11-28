@@ -150,7 +150,7 @@ class Model:
             "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
             "elapsed_seconds": time.monotonic() - start,
             "load_seconds": self.load_seconds,
-            "torch": torch.__version__,
+            "torch": str(torch.__version__),
             "cuda": torch.version.cuda,
         }
         return result

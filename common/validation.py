@@ -1,7 +1,7 @@
 """Validate all public inference inputs before spending GPU time."""
 import math
 import random
-from common.imgcodec import b64_to_pil, pil_to_b64
+from common.imgcodec import b64_to_pil, pil_to_b64, output_size
 
 MAX_SEED = 2**31 - 1
 
@@ -27,7 +27,12 @@ def validate_payload(payload):
     if not isinstance(images, list) or not 1 <= len(images) <= 3:
         raise ValueError("Provide 1–3 input images")
     # Validate and normalize inputs before GPU allocation.
-    images = [pil_to_b64(b64_to_pil(img)) for img in images]
+    normalized = []
+    for encoded in images:
+        img = b64_to_pil(encoded)
+        output_size(img.size)
+        normalized.append(pil_to_b64(img))
+    images = normalized
     seed = payload.get("seed")
     if seed is None:
         seed = random.randint(0, MAX_SEED)

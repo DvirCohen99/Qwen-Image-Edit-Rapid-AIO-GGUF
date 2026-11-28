@@ -37,3 +37,24 @@ jobs:
           bill = modal.Workspace.from_context().billing.summary()
           print(f"Current cycle: metered USD {bill.metered_cost}, billed USD {bill.billed_cost}")
           PYTHON
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install fastapi uvicorn pillow playwright
+      - run: python -m playwright install --with-deps ${{ matrix.engine }}
+      - name: Exercise mobile studio in browser
+        env:
+          BROWSER_ENGINE: ${{ matrix.engine }}
+        run: |
+          PYTHONPATH=.:tests python -m uvicorn mobile_fixture:app --port 8765 > fixture.log 2>&1 &
+          trap 'kill $!' EXIT
+          for i in {1..30}; do curl -fsS http://127.0.0.1:8765/health && break; sleep 1; done
+          python tests/browser_acceptance.py

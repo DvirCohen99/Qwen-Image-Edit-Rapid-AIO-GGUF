@@ -2,6 +2,7 @@
 
 import base64
 import io
+import math
 
 from PIL import Image, ImageOps, ImageCms
 
@@ -30,6 +31,7 @@ def normalize_input(img: Image.Image) -> Image.Image:
             img = img.convert("RGB")
     else:
         img = img.convert("RGB")
+    img.info.clear()  # Do not forward camera metadata with the normalized raster.
     return limit_size(img)
 
 
@@ -61,3 +63,11 @@ def limit_size(img: Image.Image, max_side: int = MAX_INPUT_SIDE) -> Image.Image:
         return img
     scale = max_side / longest
     return img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+
+def output_size(size):
+    """Approx. one megapixel on Qwen's 16-pixel latent grid, based on the primary."""
+    w, h = size
+    if max(w, h) / min(w, h) > 8:
+        raise ValueError("Aspect ratios greater than 8:1 are unsupported")
+    scale = 1024 / math.sqrt(w * h)
+    return tuple(max(16, int(math.floor(n * scale / 16 + 0.5)) * 16) for n in (w, h))

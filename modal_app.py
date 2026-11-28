@@ -23,7 +23,7 @@ Deploy-time environment variables (all optional, baked in at deploy):
 """
 
 import os
-import hmac
+import time
 
 import modal
 
@@ -32,7 +32,7 @@ CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
 GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
 GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
-GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "60")
+GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "5")
 if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
     raise ValueError("Invalid Modal resource configuration")
 
@@ -71,11 +71,20 @@ gpu_image = (
 
 web_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("gradio==5.50.0", "fastapi[standard]", "pillow")
+    .pip_install("fastapi[standard]", "pillow")
+    .env({"STUDIO_RELEASE": os.getenv("GITHUB_SHA", "local")})
+    .add_local_dir("studio_web", remote_path="/studio_web")
     .add_local_python_source("common")
 )
 
 app = modal.App(APP_NAME)
+records = modal.Dict.from_name(APP_NAME + "-studio-jobs-v1", create_if_missing=True)
+
+
+def report(key, stage, **fields):
+    if key:
+        records["progress/" + key] = {"stage": stage, "updated": time.time(), **fields}
+
 
 
 @app.cls(
@@ -87,12 +96,14 @@ app = modal.App(APP_NAME)
     memory=GPU_MEMORY,  # host RAM, distinct from GPU VRAM
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
-    startup_timeout=3600,
+    retries=0,
+    startup_timeout=600,
     timeout=600,
     scaledown_window=GPU_IDLE,
 )
 class Model:
-    @modal.enter()
+    pipe = None
+
     def load(self):
         from common.inference import load_pipeline
 
@@ -111,13 +122,17 @@ class Model:
         hf_cache.commit()  # persist freshly downloaded weights right away
 
     @modal.method()
-    def generate(self, payload: dict) -> dict:
-        return self._generate(payload)
+    def generate(self, payload: dict, key: str = "") -> dict:
+        if self.pipe is None:
+            report(key, "loading")
+            self.load()
+        return self._generate(payload, key)
 
-    def _generate(self, payload: dict) -> dict:
+    def _generate(self, payload: dict, key: str = "") -> dict:
         from common.imgcodec import b64_to_pil, pil_to_b64
         from common.inference import run_edit
 
+        report(key, "preparing")
         images = [b64_to_pil(s) for s in payload["images"]]
         seed = int(payload.get("seed") or 0)
         outputs = run_edit(
@@ -129,7 +144,9 @@ class Model:
             true_cfg_scale=float(payload.get("true_cfg_scale") or 1.0),
             num_inference_steps=int(payload.get("num_inference_steps") or 4),
             num_images=int(payload.get("num_images") or 1),
+            progress=(lambda stage, **info: report(key, stage, **info)) if key else None,
         )
+        report(key, "saving")
         return {"images": [pil_to_b64(img) for img in outputs], "seed": seed}
 
     @modal.method()
@@ -137,11 +154,14 @@ class Model:
         """Private diagnostic method; no public HTTP route."""
         import time
         import torch
+        if self.pipe is None:
+            self.load()
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         start = time.monotonic()
         result = self._generate(payload)
         torch.cuda.synchronize()
+        from common.imgcodec import b64_to_pil
         properties = torch.cuda.get_device_properties(0)
         result["metrics"] = {
             "gpu": properties.name,
@@ -151,7 +171,9 @@ class Model:
             "elapsed_seconds": time.monotonic() - start,
             "load_seconds": self.load_seconds,
             "torch": str(torch.__version__),
-            "cuda": torch.version.cuda,
+            "cuda": str(torch.version.cuda),
+            "scheduler": type(self.pipe.scheduler).__name__,
+            "sizes": [list(b64_to_pil(x, output=True).size) for x in result["images"]],
         }
         return result
 
@@ -161,66 +183,40 @@ def _validated(payload: dict) -> dict:
     return validate_payload(payload)
 
 
-@app.function(
-    image=web_image,
-    min_containers=0,
-    max_containers=1,  # UI job cache is process-local
-    cpu=0.5,
-    memory=1024,
-    secrets=[web_secret],
-    timeout=1800,
-    scaledown_window=60,
-)
-@modal.concurrent(max_inputs=50)
+@app.function(image=web_image, max_containers=1, min_containers=0, retries=0, timeout=1500)
+def process_job(payload: dict, key: str):
+    # Cancel and start race on a single durable atomic insert, before GPU allocation.
+    if not records.put("decision/" + key, "run", skip_if_exists=True):
+        # Includes platform re-delivery. Spending again would violate idempotency.
+        return {}
+    records["call/" + key] = modal.current_function_call_id()
+    report(key, "allocating")
+    start = time.monotonic()
+    try:
+        result = Model().generate.remote(payload, key)
+    except Exception as exc:
+        import logging
+        logging.exception("Studio inference failed for %s", key)
+        message = ("אין די זיכרון בכרטיס הגרפי." if "memory" in str(exc).lower()
+                   else "העיבוד בשרת נכשל.")
+        report(key, "failed", error=message)
+        raise
+    report(key, "done", count=len(result["images"]), seconds=round(time.monotonic() - start, 2))
+    return result
+
+
+@app.function(image=web_image, min_containers=0, max_containers=1, cpu=0.5,
+              memory=1536, secrets=[web_secret], timeout=1800, scaledown_window=15)
+@modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def web():
-    import fastapi
-    from gradio.routes import mount_gradio_app
+    from common.studio_api import build_api
+    from common.studio_jobs import StudioJobs
 
-    from common.imgcodec import b64_to_pil, pil_to_b64
-    from common.ui import build_ui
-
-    auth_token = os.environ.get("MODAL_AUTH_TOKEN", "").strip()
-    if not auth_token:
-        raise RuntimeError("Set MODAL_AUTH_TOKEN before deploying to protect your compute quota.")
-    api = fastapi.FastAPI(title="Qwen Image Edit Rapid AIO GGUF")
-
-    @api.get("/health")
-    def health():
-        return {"status": "ok"}
-
-    @api.post("/v1/edit")
-    def edit(payload: dict, request: fastapi.Request):
-        if auth_token:
-            if not hmac.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {auth_token}".encode()):
-                raise fastapi.HTTPException(status_code=401, detail="invalid token")
-        try:
-            payload = _validated(payload)
-        except (ValueError, TypeError, OverflowError) as e:
-            raise fastapi.HTTPException(status_code=422, detail=str(e))
-        try:
-            return Model().generate.remote(payload)
-        except Exception:
-            import logging
-            logging.exception("Remote inference failed")
-            raise fastapi.HTTPException(status_code=503, detail="Inference unavailable; retry later")
-
-    def edit_fn(images, prompt, negative_prompt, seed, true_cfg_scale, num_inference_steps, num_images):
-        payload = {
-            "images": [pil_to_b64(img) for img in images],
-            "prompt": prompt,
-            "negative_prompt": negative_prompt,
-            "seed": seed,
-            "true_cfg_scale": true_cfg_scale,
-            "num_inference_steps": num_inference_steps,
-            "num_images": num_images,
-        }
-        result = Model().generate.remote(_validated(payload))
-        return [b64_to_pil(s, output=True) for s in result["images"]]
-
-    demo = build_ui(edit_fn, subtitle="_Running on [Modal](https://modal.com)._")
-    gradio_auth = ("user", auth_token) if auth_token else None
-    return mount_gradio_app(api, demo, path="/", auth=gradio_auth)
+    jobs = StudioJobs(records, lambda payload, key: process_job.spawn(payload, key).object_id,
+                      lambda call_id: modal.FunctionCall.from_id(call_id).get(timeout=0))
+    return build_api(jobs, os.environ.get("MODAL_AUTH_TOKEN", "").strip(), "/studio_web",
+                     release=os.getenv("STUDIO_RELEASE"))
 
 
 @app.local_entrypoint()

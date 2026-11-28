@@ -33,8 +33,8 @@ jobs:
         id: creds
         run: |
           if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::MODAL_TOKEN_ID / MODAL_TOKEN_SECRET secrets are not set - skipping Modal deploy. Add them in Settings -> Secrets and variables -> Actions."
+            echo "::error::Missing Modal deployment credentials"
+            exit 1
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
@@ -66,11 +66,6 @@ jobs:
           echo "endpoint_url=$URL" >> "$GITHUB_OUTPUT"
           echo "### Modal backend deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Warm up model (optional; incurs GPU charges)
-        if: steps.creds.outputs.configured == 'true' && vars.MODAL_WARMUP == '1'
-        run: python scripts/modal_env.py modal run modal_app.py::warmup
-        timeout-minutes: 75
 
   deploy-space:
     name: Deploy standalone ZeroGPU Space to Hugging Face

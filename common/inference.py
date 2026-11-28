@@ -164,10 +164,11 @@ def run_edit(
     true_cfg_scale: float = 1.0,
     num_inference_steps: int = 4,
     num_images: int = 1,
+    progress=None,
 ):
     import torch
 
-    from common.imgcodec import normalize_input
+    from common.imgcodec import normalize_input, output_size
 
     images = [normalize_input(img) for img in images[:MAX_IMAGES_IN]]
     num_inference_steps = max(1, min(int(num_inference_steps), MAX_STEPS))
@@ -180,11 +181,23 @@ def run_edit(
     started = time.monotonic()
     try:
         with torch.inference_mode():
-            for _ in range(num_images):
+            width, height = output_size(images[0].size)
+            for index in range(num_images):
+                def step_end(pipeline, step, timestep, tensors):
+                    complete = index * num_inference_steps + step + 1
+                    if progress:
+                        progress("decoding" if step + 1 == num_inference_steps else "editing",
+                                 completed=complete, total=num_images * num_inference_steps)
+                    return tensors
+                if progress:
+                    progress("editing", completed=index * num_inference_steps,
+                             total=num_images * num_inference_steps)
                 result = pipe(
                     image=images,
                     prompt=prompt,
-                    negative_prompt=negative_prompt or " ",
+                    negative_prompt=(negative_prompt or " ") if true_cfg_scale > 1 else None,
+                    width=width, height=height,
+                    callback_on_step_end=step_end if progress else None,
                     num_inference_steps=num_inference_steps,
                     true_cfg_scale=float(true_cfg_scale),
                     num_images_per_prompt=1,

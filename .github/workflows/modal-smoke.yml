@@ -1,0 +1,76 @@
+name: Modal GPU smoke test
+on:
+  pull_request:
+    types: [synchronize]
+    paths:
+      - ".github/workflows/modal-smoke.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: modal-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'hardening/stability-phase-1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
+      MODEL_URL: ${{ vars.MODEL_URL }}
+      GGUF_URL: ${{ vars.GGUF_URL }}
+      BASE_REPO: ${{ vars.BASE_REPO }}
+      LOW_VRAM: ${{ vars.LOW_VRAM }}
+      MODAL_GPU: L40S
+      MODAL_CPU: "4"
+      MODAL_MEMORY_MIB: "49152"
+      MODAL_GPU_IDLE_SECONDS: "2"
+    steps:
+      - name: Check credentials (never print secrets)
+        run: |
+          test -n "$MODAL_TOKEN_ID" && test -n "$MODAL_TOKEN_SECRET" || {
+            echo "::error::Configure MODAL_TOKEN_ID and MODAL_TOKEN_SECRET in GitHub Actions secrets"
+            exit 1
+          }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "modal>=1.1.4,<2" "pillow>=10,<13"
+      - name: Generate a non-personal test image
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw
+          img = Image.new("RGB", (768, 512), "#ccd0d4")
+          draw = ImageDraw.Draw(img)
+          draw.rectangle((64, 256, 704, 480), fill="#bc9b79")
+          draw.ellipse((220, 125, 480, 385), fill="#ad3938", outline="#702522", width=4)
+          img.save("smoke-input.png")
+          PY
+      - name: One ephemeral GPU inference, no deployment
+        run: |
+          set -o pipefail
+          timeout --signal=INT --kill-after=30s 28m modal run modal_app.py::benchmark --image-path smoke-input.png --prompt "Change the red sphere to a blue sphere while preserving the composition and lighting" --steps 4 --seed 42 --output-dir benchmark-results
+      - name: Verify result and metrics
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from PIL import Image
+          root = Path("benchmark-results")
+          metrics = json.loads(next(root.glob("*.json")).read_text())
+          image = next(root.glob("*.png"))
+          with Image.open(image) as img:
+              img.verify()
+          assert metrics["elapsed_seconds"] > 0
+          assert metrics["peak_reserved_gib"] <= metrics["vram_gib"]
+          print(json.dumps(metrics, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: modal-smoke-metrics
+          path: benchmark-results/
+          retention-days: 7

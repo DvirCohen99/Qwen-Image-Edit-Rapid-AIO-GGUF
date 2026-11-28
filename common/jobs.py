@@ -58,6 +58,13 @@ class JobStore:
             if path is None:
                 raise ValueError("Invalid job ID")
             job = self._read(job_id) or {}
+            source = fields.pop("source", None)
+            if source is not None:
+                name = f"{job_id}-source.png"
+                tmp = self.root / (name + ".tmp")
+                source.save(tmp, format="PNG")
+                os.replace(tmp, self.root / name)
+                fields["source_file"] = name
             images = fields.pop("images", None)
             if images is not None:
                 names = []
@@ -73,17 +80,20 @@ class JobStore:
             tmp.write_text(json.dumps(job), encoding="utf-8")
             os.replace(tmp, path)
 
-    def get(self, job_id):
+    def get(self, job_id, *, include_images=True, include_source=False):
         with self.lock:
             self.prune()
             try:
                 job = self._read(job_id)
-                if job and job["status"] == "done":
+                if job and job["status"] == "done" and include_images:
                     images = []
                     for name in job.get("files", []):
                         with Image.open(self.root / name) as img:
                             images.append(img.copy())
                     job["images"] = images
+                if job and include_source and job.get("source_file"):
+                    with Image.open(self.root / job["source_file"]) as img:
+                        job["source"] = img.copy()
                 return job
             except (OSError, ValueError, KeyError):
                 log.warning("Stored result could not be restored")

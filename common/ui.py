@@ -7,6 +7,7 @@ import gradio as gr
 
 from common.jobs import JobStore, QueueFull
 from common.imgcodec import normalize_input
+from PIL import Image
 
 MAX_SEED = 2**31 - 1
 MAX_IMAGES_IN = 3
@@ -15,7 +16,20 @@ POLL_INTERVAL_SECONDS = 2.0
 
 CSS = """
 .gradio-container {max-width: 1180px !important; margin: 0 auto !important;}
-#studio {gap: 18px;}
+#studio {gap: 20px; --studio-accent: #14b8a6;}
+#studio .studio-kicker {font-size: 11px; font-weight: 700; letter-spacing: .15em; text-transform: uppercase; color: var(--studio-accent);}
+#studio-header {border-bottom: 1px solid var(--border-color-primary);}
+#studio-header h1 span {color: var(--studio-accent);}
+#studio .studio-caption {opacity: .75; font-size: 13px;}
+#studio .block {border-radius: 14px;}
+#studio .studio-section h3 {font-size: 16px; margin: 2px 0;}
+#studio .studio-section p {font-size: 12px; margin: 0; opacity: .7;}
+#studio button {transition: transform 120ms ease, opacity 120ms ease;}
+#studio button:active:not(:disabled) {transform: scale(.98);}
+#studio button:focus-visible {outline: 2px solid var(--studio-accent); outline-offset: 2px;}
+#studio #comparison-card {border-radius: 18px; padding: 14px; border: 1px solid var(--border-color-primary);}
+#studio #result-gallery {border: 1px solid var(--border-color-primary);}
+@media (prefers-reduced-motion: reduce) {#studio button {transition: none;}}
 #studio-header {direction: rtl; text-align: right; padding: 16px 4px 8px;}
 #studio-header h1 {font-size: clamp(25px, 4vw, 36px); line-height: 1.2; margin: 0 0 8px; letter-spacing: -.025em;}
 #studio-header p {margin: 0; opacity: .8; font-size: 14px;}
@@ -24,7 +38,7 @@ CSS = """
 #edit-prompt textarea {direction: auto; text-align: start; min-height: 94px; line-height: 1.55;}
 #edit-button {min-height: 52px; font-size: 17px; font-weight: 650; border-radius: 15px;}
 #studio button {min-height: 44px;}
-#editor-card, #result-card {padding: 16px !important; border-radius: 18px !important; gap: 12px;}
+#editor-card, #result-card {padding: 18px !important; border-radius: 22px !important; gap: 12px; border: 1px solid var(--border-color-primary);}
 #status-panel {min-height: 28px; direction: rtl; text-align: right;}
 #result-gallery {min-height: 260px;}
 #result-gallery img {object-fit: contain;}
@@ -34,7 +48,9 @@ CSS = """
   #studio {gap: 12px;}
   #editor-card, #result-card {padding: 10px !important;}
   #studio-header {padding-top: 10px;}
-  #result-gallery {min-height: 240px;}
+  #result-gallery {min-height: 240px; height: clamp(260px, 57vh, 460px) !important;}
+  #studio #result-actions {flex-wrap: wrap;}
+  #studio #result-actions > * {min-width: 130px !important;}
 }
 """
 
@@ -62,7 +78,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
     def _worker(job_id, images, prompt, negative_prompt, seed,
                 true_cfg_scale, num_inference_steps, num_images):
         started = time.monotonic()
-        jobs.set(job_id, source=images[0])
+        jobs.set(job_id, source=images[0], steps=num_inference_steps, cfg=true_cfg_scale, output_count=num_images)
         outputs = edit_fn(
             images=images, prompt=prompt, negative_prompt=negative_prompt,
             seed=seed, true_cfg_scale=true_cfg_scale,
@@ -128,7 +144,9 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         choices = [(f"תוצאה {i+1}", str(i)) for i in range(len(images))]
         dims = " · ".join(f"{img.width}×{img.height}" for img in images)
         elapsed = job.get("elapsed_seconds")
-        metadata = f"{dims} | PNG | Seed: {job.get('seed', '')}"
+        metadata = f"{dims} · PNG · Seed {job.get('seed', '')}"
+        if job.get("steps") is not None:
+            metadata += f" · {job['steps']} steps · CFG {job['cfg']:g}"
         if elapsed is not None:
             metadata += f" | {elapsed:g}s"
         note = "**התוצאה שוחזרה.**" if on_load else "**העריכה הושלמה.**"
@@ -164,6 +182,23 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
             raise gr.Error("תמונת המקור של העריכה אינה זמינה.")
         return job["source"], image, gr.update(visible=True)
 
+    def compare_slider(job_id, selection):
+        job, image = selected_image(job_id, selection, include_source=True)
+        source = job.get("source")
+        if source is None:
+            raise gr.Error("תמונת המקור אינה זמינה.")
+        # No stretch or cropping. Different aspect ratios are compared side by side.
+        if abs(source.width / source.height - image.width / image.height) > .01:
+            return gr.update(value=None, visible=False), gr.update(visible=True), source, image
+        # Resample only the comparison preview; downloads stay untouched.
+        preview = source.resize(image.size, Image.Resampling.LANCZOS) if source.size != image.size else source
+        return gr.update(value=(preview, image), visible=True), gr.update(visible=False), source, image
+
+    def gallery_selection(evt: gr.SelectData):
+        if isinstance(evt.index, int) and evt.index >= 0:
+            return str(evt.index)
+        return gr.update()
+
     def select_template(template):
         return TEMPLATES.get(template, "")
 
@@ -181,13 +216,13 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         job_state = gr.BrowserState("", storage_key="qwen_image_edit_rapid_job")
         poll_timer = gr.Timer(POLL_INTERVAL_SECONDS, active=False)
         with gr.Column(elem_id="studio"):
-            gr.HTML('<header id="studio-header"><h1>Photo Studio</h1><p>עריכת תמונות חכמה · Qwen Image Edit</p></header>')
+            gr.HTML('<header id="studio-header"><div class="studio-kicker">QWEN / EDIT</div><h1>Photo <span>Studio</span></h1><p>עריכה טבעית. שליטה מלאה בתוצאה.</p></header>')
             with gr.Row():
                 with gr.Column(scale=1, min_width=320, elem_id="editor-card", variant="panel"):
-                    gr.Markdown("### 1. תמונות מקור", elem_classes="hebrew")
+                    gr.Markdown("### 01 · תמונות מקור\nבחר תמונה ראשית ועד שתי תמונות ייחוס.", elem_classes=["hebrew", "studio-section"])
                     input_gallery = gr.Gallery(label="העלה עד 3 תמונות", type="pil", columns=3,
                                                rows=1, height=205, interactive=True, format="png")
-                    gr.Markdown("### 2. מה לשנות?", elem_classes="hebrew")
+                    gr.Markdown("### 02 · הוראת עריכה\nתאר שינוי מדויק, והשאר את כל השאר כפי שהוא.", elem_classes=["hebrew", "studio-section"])
                     prompt = gr.Textbox(label="הוראת עריכה", show_label=False,
                                         placeholder="תאר מה לשנות ומה להשאיר כמו במקור. אפשר באנגלית.",
                                         lines=3, elem_id="edit-prompt")
@@ -204,11 +239,12 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                         seed = gr.Slider(0, MAX_SEED, step=1, value=0, label="Seed")
                         randomize_seed = gr.Checkbox(label="Seed אקראי בכל עריכה", value=True)
                 with gr.Column(scale=1, min_width=320, elem_id="result-card", variant="panel"):
-                    gr.Markdown("### 3. התוצאה שלך", elem_classes="hebrew")
+                    gr.Markdown("### 03 · התוצאה\nפתח את התמונה, בדוק פרטים והמשך לערוך.", elem_classes=["hebrew", "studio-section"])
                     status = gr.Markdown("מוכן לעריכה.", elem_id="status-panel")
                     result = gr.Gallery(label="תוצאה · ניתן לפתוח ולהוריד", columns=1,
                                         height=460, format="png", object_fit="contain",
-                                        elem_id="result-gallery", interactive=False)
+                                        elem_id="result-gallery", interactive=False, preview=True,
+                                        selected_index=0, show_download_button=True)
                     metadata = gr.Markdown("")
                     with gr.Accordion("בדיקת ריאליזם", open=False):
                         gr.Markdown("השווה למקור: פרטים ומרקמים טבעיים, תאורה וצללים עקביים, פרופורציות ופרספקטיבה, דיוק בהוראה ושימור אזורים שלא התבקשו להשתנות. אין דירוג מלאכותי אוטומטי של איכות.", elem_classes="hebrew")
@@ -217,9 +253,13 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                         reuse_button = gr.Button("המשך לערוך", interactive=False)
                         compare_button = gr.Button("לפני / אחרי", interactive=False)
                     reset_button = gr.Button("עריכה חדשה", variant="secondary")
-            with gr.Row(visible=False) as comparison:
-                before = gr.Image(label="לפני", interactive=False, format="png", height=340)
-                after = gr.Image(label="אחרי", interactive=False, format="png", height=340)
+            with gr.Column(visible=False, elem_id="comparison-card") as comparison:
+                gr.Markdown("### השוואה למקור\nגרור את המחוון. כאשר יחס הממדים שונה, התמונות מוצגות זו לצד זו.", elem_classes="hebrew")
+                slider = gr.ImageSlider(label="מקור / תוצאה", interactive=False, type="pil", height=440)
+                with gr.Row(visible=False) as side_by_side:
+                    before = gr.Image(label="לפני", interactive=False, format="png", height=340)
+                    after = gr.Image(label="אחרי", interactive=False, format="png", height=340)
+                close_compare = gr.Button("סגור השוואה", variant="secondary")
             if subtitle:
                 gr.Markdown(subtitle)
 
@@ -237,7 +277,10 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         demo.load(fn=reattach, inputs=[job_state], outputs=render_outputs, show_progress="hidden")
         reuse_button.click(fn=reuse, inputs=[job_state, selection],
                            outputs=[input_gallery, prompt, randomize_seed, comparison, status])
-        compare_button.click(fn=compare, inputs=[job_state, selection], outputs=[before, after, comparison])
+        result.select(fn=gallery_selection, inputs=None, outputs=[selection], queue=False)
+        compare_button.click(fn=compare, inputs=[job_state, selection], outputs=[before, after, comparison]).then(
+            fn=compare_slider, inputs=[job_state, selection], outputs=[slider, side_by_side, before, after])
+        close_compare.click(fn=lambda: gr.update(visible=False), outputs=[comparison], queue=False)
         reset_button.click(fn=new_edit, inputs=[job_state],
                            outputs=[job_state, input_gallery, prompt, result, selection,
                                     reuse_button, compare_button, comparison, status, metadata,

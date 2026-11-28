@@ -56,6 +56,7 @@ jobs:
         id: deploy
         run: |
           set -o pipefail
+          test -n "$MODAL_AUTH_TOKEN" || { echo "::error::MODAL_AUTH_TOKEN is required for quota protection"; exit 1; }
           modal deploy modal_app.py 2>&1 | tee deploy.log
           URL=$(grep -oE 'https://[A-Za-z0-9.-]+\.modal\.run' deploy.log | head -n1)
           if [ -z "$URL" ]; then

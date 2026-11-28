@@ -14,7 +14,7 @@ Serves (on one https://<workspace>--qwen-image-edit-rapid-web.modal.run URL):
 Deploy-time environment variables (all optional, baked in at deploy):
   MODAL_GPU        GPU type for inference (default L40S)
   MODEL_URL        which checkpoint to serve (.safetensors AIO or .gguf;
-                   default Phr00t Rapid AIO SFW v23)
+                   default Phr00t Rapid AIO v23)
   BASE_REPO        base diffusers repo (default Qwen/Qwen-Image-Edit-2511)
   LOW_VRAM         enable CPU offload (for smaller GPUs)
   HF_TOKEN         Hugging Face token for downloads (not usually needed)
@@ -23,7 +23,7 @@ Deploy-time environment variables (all optional, baked in at deploy):
 """
 
 import os
-import random
+import hmac
 
 import modal
 
@@ -76,6 +76,7 @@ app = modal.App(APP_NAME)
 @app.cls(
     image=gpu_image,
     gpu=GPU_TYPE,
+    max_containers=1,  # bound GPU cost and model concurrency
     memory=49152,  # FP8 AIO load peaks well above the default allocation
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
@@ -111,33 +112,13 @@ class Model:
 
 
 def _validated(payload: dict) -> dict:
-    """Normalize an /v1/edit request payload, raising ValueError on bad input."""
-    if not isinstance(payload, dict):
-        raise ValueError("request body must be a JSON object")
-    prompt = (payload.get("prompt") or "").strip()
-    if not prompt:
-        raise ValueError("'prompt' is required")
-    images = payload.get("images") or []
-    if not isinstance(images, list) or not images:
-        raise ValueError("'images' must be a non-empty list of base64 strings")
-    if len(images) > 3:
-        raise ValueError("at most 3 input images are supported")
-    seed = payload.get("seed")
-    if seed is None:
-        seed = random.randint(0, MAX_SEED)
-    return {
-        "prompt": prompt,
-        "images": images,
-        "negative_prompt": payload.get("negative_prompt") or " ",
-        "seed": int(seed),
-        "true_cfg_scale": float(payload.get("true_cfg_scale") or 1.0),
-        "num_inference_steps": min(max(int(payload.get("num_inference_steps") or 4), 1), 50),
-        "num_images": min(max(int(payload.get("num_images") or 1), 1), 4),
-    }
+    from common.validation import validate_payload
+    return validate_payload(payload)
 
 
 @app.function(
     image=web_image,
+    max_containers=1,  # UI job cache is process-local
     secrets=[web_secret],
     timeout=1800,
     scaledown_window=300,
@@ -161,13 +142,18 @@ def web():
     @api.post("/v1/edit")
     def edit(payload: dict, request: fastapi.Request):
         if auth_token:
-            if request.headers.get("authorization", "") != f"Bearer {auth_token}":
+            if not hmac.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {auth_token}".encode()):
                 raise fastapi.HTTPException(status_code=401, detail="invalid token")
         try:
             payload = _validated(payload)
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             raise fastapi.HTTPException(status_code=422, detail=str(e))
-        return Model().generate.remote(payload)
+        try:
+            return Model().generate.remote(payload)
+        except Exception:
+            import logging
+            logging.exception("Remote inference failed")
+            raise fastapi.HTTPException(status_code=503, detail="Inference unavailable; retry later")
 
     def edit_fn(images, prompt, negative_prompt, seed, true_cfg_scale, num_inference_steps, num_images):
         payload = {

@@ -84,6 +84,20 @@ class MobileApiTests(unittest.TestCase):
         with patch("common.studio_jobs.time.time",return_value=now+8*86400):
             with self.assertRaises(JobError): self.jobs.status("5"*32)
 
+    def test_reference_admission_and_result_publication(self):
+        self.login()
+        payload = {**self.payload, "images": [self.image, self.image]}
+        response = self.web.post(self.path, json=payload)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["inputs"], 2)
+        self.assertEqual(self.web.post(self.path,json=payload).json()["id"], self.key)
+        self.assertEqual(len(self.calls), 1)
+        self.records["progress/"+self.key] = {"stage":"done","count":1}
+        del self.records["call/"+self.key]
+        self.assertEqual(self.web.get(self.path+"/output/0").status_code,425)
+        self.records["call/"+self.key] = "call"
+        self.assertEqual(self.web.get(self.path+"/output/0").status_code,200)
+
     def test_primary_dimensions(self):
         self.assertEqual(output_size((600,400)),(1248,832))
         self.assertEqual(output_size((400,600)),(832,1248))

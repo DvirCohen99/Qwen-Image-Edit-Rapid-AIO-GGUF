@@ -1,39 +1,6 @@
-"""Shared Gradio UI, modeled on the official Qwen/Qwen-Image-Edit-2511 space.
-
-`build_ui(edit_fn)` takes a backend function with the signature:
-
-    edit_fn(images: list[PIL.Image], prompt: str, negative_prompt: str,
-            seed: int, true_cfg_scale: float, num_inference_steps: int,
-            num_images: int) -> list[PIL.Image]
-
-so the same UI can run against a local pipeline or a remote (Modal) API.
-
-## Surviving a disconnect while rendering
-
-Gradio has no native job-resume (tracked upstream as gradio-app/gradio#13584,
-slated for Gradio 7): when the browser's SSE connection to `/queue/data` drops
-— which is exactly what a phone does when you switch apps or lock the screen —
-Gradio calls `clean_events()` and the in-flight generation is thrown away, so
-the result never comes back.
-
-We work around it entirely at the app level:
-
-  * The generation runs in a **background thread** we own, not inside the
-    Gradio event. Gradio cannot cancel it, and on ZeroGPU a `@spaces.GPU` call
-    made off the request thread is scheduled with `request=None`, so ZeroGPU
-    does NOT wire up the connection-liveness watchdog that would otherwise kill
-    the GPU job when the client disconnects (see spaces/zero/client.py).
-  * Completed results are kept in a bounded disk cache keyed by a random `job_id`.
-  * That `job_id` is persisted in the browser via `gr.BrowserState`
-    (localStorage), so it survives a reload, a tab switch, or the page being
-    frozen and thawed.
-  * A `gr.Timer` polls the cache while a job is running, and `demo.load`
-    reattaches to an in-flight (or just-finished) job when the page comes back.
-
-Results can be recovered while the cache remains available. Container replacement may discard jobs.
-"""
-
+"""Mobile-first Hebrew photo editing studio shared by all inference backends."""
 import random
+import time
 import uuid
 
 import gradio as gr
@@ -43,221 +10,231 @@ from common.imgcodec import normalize_input
 
 MAX_SEED = 2**31 - 1
 MAX_IMAGES_IN = 3
-
-# How long a finished job stays in the cache so a returning client can still
-# pick it up. Running jobs are never pruned.
 JOB_TTL_SECONDS = 3600
-POLL_INTERVAL_SECONDS = 1.5
+POLL_INTERVAL_SECONDS = 2.0
 
-# iOS Safari zooms into a focused input when its font-size is below 16px.
 CSS = """
-input[type='text'], input[type='number'], textarea, select {
-    font-size: 16px !important;
+.gradio-container {max-width: 1180px !important; margin: 0 auto !important;}
+#studio {gap: 18px;}
+#studio-header {direction: rtl; text-align: right; padding: 16px 4px 8px;}
+#studio-header h1 {font-size: clamp(25px, 4vw, 36px); line-height: 1.2; margin: 0 0 8px; letter-spacing: -.025em;}
+#studio-header p {margin: 0; opacity: .8; font-size: 14px;}
+#studio .hebrew {direction: rtl; text-align: right;}
+#studio input, #studio textarea, #studio select {font-size: 16px !important;}
+#edit-prompt textarea {direction: auto; text-align: start; min-height: 94px; line-height: 1.55;}
+#edit-button {min-height: 52px; font-size: 17px; font-weight: 650; border-radius: 15px;}
+#studio button {min-height: 44px;}
+#editor-card, #result-card {padding: 16px !important; border-radius: 18px !important; gap: 12px;}
+#status-panel {min-height: 28px; direction: rtl; text-align: right;}
+#result-gallery {min-height: 260px;}
+#result-gallery img {object-fit: contain;}
+#result-actions {gap: 8px;}
+@media (max-width: 720px) {
+  .gradio-container {padding: 8px !important;}
+  #studio {gap: 12px;}
+  #editor-card, #result-card {padding: 10px !important;}
+  #studio-header {padding-top: 10px;}
+  #result-gallery {min-height: 240px;}
 }
 """
 
-DESCRIPTION = """
-Fast **4-step** image editing with
-[Qwen-Image-Edit-Rapid-AIO](https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO)
-— a Lightning-merged build of
-[Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511).
-Upload 1–3 images, describe the edit, and hit **Edit**. You can switch away
-while it renders — the result is kept and shown when you come back.
-"""
+TEMPLATES = {
+    "תאורה טבעית": "Adjust the lighting to soft, natural daylight while preserving the composition and details.",
+    "החלפת רקע": "Replace the background with [describe background]. Keep the main subject and perspective unchanged.",
+    "שיפור תמונה": "Improve color balance, natural textures and clarity while preserving the original details.",
+    "הסרת אובייקט": "Remove [describe object] and naturally reconstruct the background. Keep the rest unchanged.",
+}
 
 
 def _to_pil_list(gallery):
-    images = []
-    for item in gallery or []:
-        img = item[0] if isinstance(item, (tuple, list)) else item
-        if img is not None:
-            images.append(img)
-    return images[:MAX_IMAGES_IN]
+    return [item[0] if isinstance(item, (tuple, list)) else item
+            for item in gallery or [] if item is not None][:MAX_IMAGES_IN]
 
 
 def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
     jobs = JobStore(ttl=JOB_TTL_SECONDS)
+
     def _worker(job_id, images, prompt, negative_prompt, seed,
                 true_cfg_scale, num_inference_steps, num_images):
-        """Run the (potentially GPU-bound) edit off the request thread."""
+        started = time.monotonic()
+        jobs.set(job_id, source=images[0])
         outputs = edit_fn(
             images=images, prompt=prompt, negative_prompt=negative_prompt,
             seed=seed, true_cfg_scale=true_cfg_scale,
             num_inference_steps=num_inference_steps, num_images=num_images,
         )
-        jobs.set(job_id, status="done", images=outputs, seed=seed, error=None)
+        if not outputs:
+            raise RuntimeError("The model returned no images.")
+        jobs.set(job_id, status="done", images=outputs, seed=seed,
+                 elapsed_seconds=round(time.monotonic() - started, 1), error=None)
 
-    def submit(
-        gallery,
-        prompt,
-        negative_prompt,
-        seed,
-        randomize_seed,
-        true_cfg_scale,
-        num_inference_steps,
-        num_images,
-    ):
-        """Validate, kick off a detached job, and hand its id to the browser."""
+    def submit(previous_job, gallery, prompt, negative_prompt, seed,
+               randomize_seed, true_cfg_scale, num_inference_steps, num_images):
+        existing = jobs.get(previous_job, include_images=False)
+        if existing and existing.get("status") in ("queued", "running"):
+            raise gr.Error("כבר יש עריכה פעילה. המתן לתוצאה לפני יצירה נוספת.")
         images = _to_pil_list(gallery)
         if not images:
-            raise gr.Error("Please upload at least one input image.")
+            raise gr.Error("יש להעלות לפחות תמונה אחת.")
         if not prompt or not prompt.strip():
-            raise gr.Error("Please describe the edit you want.")
+            raise gr.Error("יש לתאר את השינוי המבוקש.")
+        if len(prompt) > 4000 or len(negative_prompt or "") > 4000:
+            raise gr.Error("הוראת העריכה ארוכה מדי.")
         if randomize_seed:
             seed = random.randint(0, MAX_SEED)
-
-        if len(prompt) > 4000 or len(negative_prompt or "") > 4000:
-            raise gr.Error("Prompts must be at most 4000 characters.")
         try:
             images = [normalize_input(img) for img in images]
         except (ValueError, OSError) as exc:
-            raise gr.Error(str(exc)) from exc
+            raise gr.Error("לא ניתן לקרוא את התמונה. נסה קובץ אחר.") from exc
         job_id = uuid.uuid4().hex
         try:
-            jobs.submit(
-                job_id, int(seed), _worker, images, prompt.strip(),
-                (negative_prompt or "").strip() or " ", int(seed),
-                float(true_cfg_scale), int(num_inference_steps), int(num_images),
-            )
+            jobs.submit(job_id, int(seed), _worker, images, prompt.strip(),
+                        (negative_prompt or "").strip() or " ", int(seed),
+                        float(true_cfg_scale), int(num_inference_steps), int(num_images))
         except QueueFull as exc:
-            raise gr.Error(str(exc)) from exc
+            raise gr.Error("התור מלא כרגע. נסה שוב לאחר סיום עריכה.") from exc
+        return (job_id, gr.Timer(value=POLL_INTERVAL_SECONDS, active=True),
+                "**העריכה נשלחה.** אפשר לחזור למסך כל עוד המשימה נשמרת בשרת.",
+                None, gr.update(interactive=False, value="העריכה מתבצעת…"),
+                gr.update(choices=[], value=None, interactive=False),
+                gr.update(interactive=False), gr.update(interactive=False),
+                gr.update(visible=False), "")
 
-        # Outputs: job_state (-> localStorage), poll timer on, status, clear result.
-        return (
-            job_id,
-            gr.Timer(active=True),
-            gr.update(
-                value="⏳ **Generating…** you can switch away — the result will be "
-                "available when you come back if this server remains available."
-            ),
-            None,
-        )
-
-    def _render(job_id, *, on_load: bool):
-        """Shared logic for the poll timer and the reattach-on-load handler.
-
-        Returns updates for [result, seed, timer, status].
-        """
+    def _render(job_id, *, on_load=False):
         keep = gr.update()
+        stop = gr.Timer(value=POLL_INTERVAL_SECONDS, active=False)
+        ready = gr.update(interactive=True, value="ערוך תמונה")
+        off = gr.update(interactive=False)
+        empty = gr.update(choices=[], value=None, interactive=False)
+        # result, seed, timer, status, run, selection, continue, compare, metadata
         if not job_id:
-            return keep, keep, gr.Timer(active=False), keep
-
+            return keep, keep, stop, "מוכן לעריכה.", ready, empty, off, off, ""
         job = jobs.get(job_id)
         if job is None:
-            # Unknown id (expired, or the Space restarted and lost the cache).
-            msg = "Result expired or server restarted. Submit the edit again."
-            return keep, keep, gr.Timer(active=False), gr.update(value=msg)
-
-        status = job.get("status")
-        if status in ("queued", "running"):
-            note = "⏳ **Queued…**" if status == "queued" else "⏳ **Generating…**"
-            return keep, keep, gr.Timer(active=True), note
-        if status == "error":
-            return (
-                keep,
-                keep,
-                gr.Timer(active=False),
-                gr.update(value=f"❌ {job.get('error', 'Generation failed.')}"),
-            )
-        # done
-        done_note = "✅ Restored your last result." if on_load else ""
-        return (
-            job.get("images"),
-            job.get("seed", keep),
-            gr.Timer(active=False),
-            gr.update(value=done_note),
-        )
+            return keep, keep, stop, "התוצאה אינה זמינה יותר. אפשר להתחיל עריכה חדשה.", ready, empty, off, off, ""
+        state = job.get("status")
+        if state in ("queued", "running"):
+            seconds = max(0, int(time.time() - job.get("updated", time.time())))
+            note = "**ממתין בתור**" if state == "queued" else f"**מעבד את התמונה** · {seconds} שניות"
+            return keep, keep, gr.Timer(value=POLL_INTERVAL_SECONDS, active=True), note, gr.update(interactive=False, value="העריכה מתבצעת…"), keep, off, off, keep
+        if state != "done" or not job.get("images"):
+            return keep, keep, stop, "העריכה לא הושלמה. אפשר לנסות שוב. לא נשלחה עריכה נוספת אוטומטית.", ready, empty, off, off, ""
+        images = job["images"]
+        choices = [(f"תוצאה {i+1}", str(i)) for i in range(len(images))]
+        dims = " · ".join(f"{img.width}×{img.height}" for img in images)
+        elapsed = job.get("elapsed_seconds")
+        metadata = f"{dims} | PNG | Seed: {job.get('seed', '')}"
+        if elapsed is not None:
+            metadata += f" | {elapsed:g}s"
+        note = "**התוצאה שוחזרה.**" if on_load else "**העריכה הושלמה.**"
+        return (images, job.get("seed", keep), stop, note, ready,
+                gr.update(choices=choices, value="0", interactive=True),
+                gr.update(interactive=True), gr.update(interactive=bool(job.get("source_file"))), metadata)
 
     def poll(job_id):
-        return _render(job_id, on_load=False)
+        return _render(job_id)
 
     def reattach(job_id):
         return _render(job_id, on_load=True)
 
-    with gr.Blocks(
-        title="Qwen Image Edit — Rapid AIO GGUF", theme=gr.themes.Soft(), css=CSS
-    ) as demo:
-        gr.Markdown("# 🖌️ Qwen Image Edit — Rapid AIO (GGUF)")
-        gr.Markdown(DESCRIPTION + (f"\n\n{subtitle}" if subtitle else ""))
+    def selected_image(job_id, selection, include_source=False):
+        job = jobs.get(job_id, include_source=include_source)
+        if not job or job.get("status") != "done" or not job.get("images"):
+            raise gr.Error("התוצאה אינה זמינה יותר.")
+        try:
+            index = int(selection)
+            if not 0 <= index < len(job["images"]):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise gr.Error("יש לבחור תמונה מתוך התוצאות.")
+        return job, job["images"][index]
 
-        # Persisted across reloads / tab switches (localStorage).
+    def reuse(job_id, selection):
+        _, image = selected_image(job_id, selection)
+        return [image], "", True, gr.update(visible=False), "התוצאה נטענה כתמונת מקור. כתוב הוראת עריכה חדשה."
+
+    def compare(job_id, selection):
+        job, image = selected_image(job_id, selection, include_source=True)
+        if job.get("source") is None:
+            raise gr.Error("תמונת המקור של העריכה אינה זמינה.")
+        return job["source"], image, gr.update(visible=True)
+
+    def select_template(template):
+        return TEMPLATES.get(template, "")
+
+    def new_edit(job_id):
+        existing = jobs.get(job_id, include_images=False)
+        if existing and existing.get("status") in ("queued", "running"):
+            raise gr.Error("יש להמתין לסיום העריכה הפעילה.")
+        return ("", [], "", None, gr.update(choices=[], value=None, interactive=False),
+                gr.update(interactive=False), gr.update(interactive=False),
+                gr.update(visible=False), "מוכן לעריכה חדשה.", "",
+                gr.Timer(value=POLL_INTERVAL_SECONDS, active=False),
+                gr.update(interactive=True, value="ערוך תמונה"))
+
+    with gr.Blocks(title="Qwen | Photo Studio", theme=gr.themes.Soft(primary_hue="teal", neutral_hue="slate"), css=CSS) as demo:
         job_state = gr.BrowserState("", storage_key="qwen_image_edit_rapid_job")
-        # Polls the job cache while a job is running; toggled active/inactive.
         poll_timer = gr.Timer(POLL_INTERVAL_SECONDS, active=False)
+        with gr.Column(elem_id="studio"):
+            gr.HTML('<header id="studio-header"><h1>Photo Studio</h1><p>עריכת תמונות חכמה · Qwen Image Edit</p></header>')
+            with gr.Row():
+                with gr.Column(scale=1, min_width=320, elem_id="editor-card", variant="panel"):
+                    gr.Markdown("### 1. תמונות מקור", elem_classes="hebrew")
+                    input_gallery = gr.Gallery(label="העלה עד 3 תמונות", type="pil", columns=3,
+                                               rows=1, height=205, interactive=True, format="png")
+                    gr.Markdown("### 2. מה לשנות?", elem_classes="hebrew")
+                    prompt = gr.Textbox(label="הוראת עריכה", show_label=False,
+                                        placeholder="תאר מה לשנות ומה להשאיר כמו במקור. אפשר באנגלית.",
+                                        lines=3, elem_id="edit-prompt")
+                    templates = gr.Dropdown(choices=list(TEMPLATES), value=None,
+                                            label="תבניות מהירות (מחליפות את ההוראה)", interactive=True)
+                    run_button = gr.Button("ערוך תמונה", variant="primary", elem_id="edit-button")
+                    gr.Markdown("ברירת מחדל חסכונית: תמונה אחת · 4 צעדים · ללא יצירה אוטומטית.", elem_classes="hebrew")
+                    with gr.Accordion("הגדרות מתקדמות", open=False):
+                        num_inference_steps = gr.Slider(1, 28, value=4, step=1,
+                            label="צעדי עיבוד (מומלץ להתחיל ב-4)")
+                        num_images = gr.Slider(1, 4, value=1, step=1, label="מספר תוצאות")
+                        true_cfg_scale = gr.Slider(1.0, 10.0, value=1.0, step=0.1, label="CFG")
+                        negative_prompt = gr.Textbox(label="מה לא לכלול (רק כאשר CFG גדול מ-1)", lines=2)
+                        seed = gr.Slider(0, MAX_SEED, step=1, value=0, label="Seed")
+                        randomize_seed = gr.Checkbox(label="Seed אקראי בכל עריכה", value=True)
+                with gr.Column(scale=1, min_width=320, elem_id="result-card", variant="panel"):
+                    gr.Markdown("### 3. התוצאה שלך", elem_classes="hebrew")
+                    status = gr.Markdown("מוכן לעריכה.", elem_id="status-panel")
+                    result = gr.Gallery(label="תוצאה · ניתן לפתוח ולהוריד", columns=1,
+                                        height=460, format="png", object_fit="contain",
+                                        elem_id="result-gallery", interactive=False)
+                    metadata = gr.Markdown("")
+                    selection = gr.Dropdown(choices=[], value=None, label="בחירת תוצאה", interactive=False)
+                    with gr.Row(elem_id="result-actions"):
+                        reuse_button = gr.Button("המשך לערוך", interactive=False)
+                        compare_button = gr.Button("לפני / אחרי", interactive=False)
+                    reset_button = gr.Button("עריכה חדשה", variant="secondary")
+            with gr.Row(visible=False) as comparison:
+                before = gr.Image(label="לפני", interactive=False, format="png", height=340)
+                after = gr.Image(label="אחרי", interactive=False, format="png", height=340)
+            if subtitle:
+                gr.Markdown(subtitle)
 
-        with gr.Row():
-            with gr.Column(scale=1):
-                input_gallery = gr.Gallery(
-                    label=f"Input images (up to {MAX_IMAGES_IN})",
-                    type="pil",
-                    columns=3,
-                    rows=1,
-                    height=280,
-                    interactive=True,
-                )
-                prompt = gr.Textbox(
-                    label="Edit instruction",
-                    placeholder="e.g. Change the background to a snowy mountain at sunset",
-                    lines=2,
-                )
-                run_button = gr.Button("Edit", variant="primary")
-                with gr.Accordion("Advanced settings", open=False):
-                    negative_prompt = gr.Textbox(
-                        label="Negative prompt (used when CFG > 1)",
-                        placeholder="What to avoid",
-                        lines=1,
-                    )
-                    with gr.Row():
-                        seed = gr.Slider(
-                            label="Seed", minimum=0, maximum=MAX_SEED, step=1, value=0
-                        )
-                        randomize_seed = gr.Checkbox(label="Randomize seed", value=True)
-                    with gr.Row():
-                        true_cfg_scale = gr.Slider(
-                            label="True CFG scale (Rapid model: keep at 1.0)",
-                            minimum=1.0,
-                            maximum=10.0,
-                            step=0.1,
-                            value=1.0,
-                        )
-                        num_inference_steps = gr.Slider(
-                            label="Inference steps (Rapid model: 4–8)",
-                            minimum=1,
-                            maximum=28,
-                            step=1,
-                            value=4,
-                        )
-                    num_images = gr.Slider(
-                        label="Number of output images",
-                        minimum=1,
-                        maximum=4,
-                        step=1,
-                        value=1,
-                    )
-            with gr.Column(scale=1):
-                status = gr.Markdown("")
-                result = gr.Gallery(
-                    label="Result", columns=2, height=420, format="png"
-                )
-
-        inputs = [
-            input_gallery,
-            prompt,
-            negative_prompt,
-            seed,
-            randomize_seed,
-            true_cfg_scale,
-            num_inference_steps,
-            num_images,
-        ]
-        submit_outputs = [job_state, poll_timer, status, result]
-        render_outputs = [result, seed, poll_timer, status]
-
-        run_button.click(fn=submit, inputs=inputs, outputs=submit_outputs)
-        prompt.submit(fn=submit, inputs=inputs, outputs=submit_outputs)
-        poll_timer.tick(fn=poll, inputs=[job_state], outputs=render_outputs)
-        # On (re)load, restore/attach to whatever job the browser remembers.
-        demo.load(fn=reattach, inputs=[job_state], outputs=render_outputs)
+        inputs = [job_state, input_gallery, prompt, negative_prompt, seed,
+                  randomize_seed, true_cfg_scale, num_inference_steps, num_images]
+        submit_outputs = [job_state, poll_timer, status, result, run_button, selection,
+                          reuse_button, compare_button, comparison, metadata]
+        render_outputs = [result, seed, poll_timer, status, run_button, selection,
+                          reuse_button, compare_button, metadata]
+        templates.input(fn=select_template, inputs=[templates], outputs=[prompt], queue=False)
+        run_button.click(fn=submit, inputs=inputs, outputs=submit_outputs,
+                         concurrency_id="submit", concurrency_limit=1, trigger_mode="once")
+        poll_timer.tick(fn=poll, inputs=[job_state], outputs=render_outputs,
+                        show_progress="hidden", trigger_mode="once")
+        demo.load(fn=reattach, inputs=[job_state], outputs=render_outputs, show_progress="hidden")
+        reuse_button.click(fn=reuse, inputs=[job_state, selection],
+                           outputs=[input_gallery, prompt, randomize_seed, comparison, status])
+        compare_button.click(fn=compare, inputs=[job_state, selection], outputs=[before, after, comparison])
+        reset_button.click(fn=new_edit, inputs=[job_state],
+                           outputs=[job_state, input_gallery, prompt, result, selection,
+                                    reuse_button, compare_button, comparison, status, metadata,
+                                    poll_timer, run_button])
 
     demo.queue(max_size=32, default_concurrency_limit=4)
     return demo

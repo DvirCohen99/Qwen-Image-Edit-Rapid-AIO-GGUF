@@ -19,6 +19,11 @@ Configuration via environment variables:
 
 import os
 import re
+import gc
+import logging
+import time
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MODEL_URL = (
     "https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO"
@@ -28,7 +33,7 @@ DEFAULT_BASE_REPO = "Qwen/Qwen-Image-Edit-2511"
 
 MAX_IMAGES_IN = 3
 MAX_IMAGES_OUT = 4
-MAX_STEPS = 50
+MAX_STEPS = 28
 
 
 _AIO_PREFIX = "model.diffusion_model."
@@ -162,19 +167,42 @@ def run_edit(
 ):
     import torch
 
-    from common.imgcodec import limit_size
+    from common.imgcodec import normalize_input
 
-    images = [limit_size(img.convert("RGB")) for img in images[:MAX_IMAGES_IN]]
+    images = [normalize_input(img) for img in images[:MAX_IMAGES_IN]]
     num_inference_steps = max(1, min(int(num_inference_steps), MAX_STEPS))
     num_images = max(1, min(int(num_images), MAX_IMAGES_OUT))
 
-    result = pipe(
-        image=images,
-        prompt=prompt,
-        negative_prompt=negative_prompt or " ",
-        num_inference_steps=num_inference_steps,
-        true_cfg_scale=float(true_cfg_scale),
-        num_images_per_prompt=num_images,
-        generator=torch.Generator(device="cpu").manual_seed(int(seed)),
-    )
-    return result.images
+    # One output per forward pass bounds peak VRAM. Keep the requested
+    # settings and seed; never silently reduce resolution or step count.
+    generator = torch.Generator(device="cpu").manual_seed(int(seed))
+    outputs = []
+    started = time.monotonic()
+    try:
+        with torch.inference_mode():
+            for _ in range(num_images):
+                result = pipe(
+                    image=images,
+                    prompt=prompt,
+                    negative_prompt=negative_prompt or " ",
+                    num_inference_steps=num_inference_steps,
+                    true_cfg_scale=float(true_cfg_scale),
+                    num_images_per_prompt=1,
+                    generator=generator,
+                )
+                outputs.extend(result.images)
+    except torch.cuda.OutOfMemoryError:
+        log.warning("CUDA OOM: steps=%d outputs=%d", num_inference_steps, num_images)
+    else:
+        log.info("Edit complete: %.2fs, steps=%d, outputs=%d, sizes=%s",
+                 time.monotonic() - started, num_inference_steps, len(outputs),
+                 [img.size for img in outputs])
+        return outputs
+
+    # Leave the exception scope before clearing memory so traceback references
+    # do not keep GPU allocations alive. Do not retry on a possibly dirty pipe.
+    outputs.clear()
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    raise RuntimeError("GPU memory exhausted; retry with one output image.")

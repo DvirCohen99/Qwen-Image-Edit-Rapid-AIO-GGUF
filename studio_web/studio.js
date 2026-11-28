@@ -12,7 +12,7 @@ let files = [], previews = [], resultUrls = [], current = null, displayed = null
 let polling = false, sending = false, finishing = false, busy = false, activeSubmit = false;
 let started = 0, tick, nextPoll;
 const phases = {queued:'ממתין בתור', allocating:'מקצה כרטיס גרפי', loading:'הפעלה קרה · טוען את המודל', preparing:'מכין את התמונות', editing:'מעבד את העריכה', decoding:'מפענח את התמונה', saving:'שומר את התוצאה', done:'העריכה הושלמה', uncertain:'ממתין לאישור מהשרת', cancelled:'העריכה בוטלה', failed:'העריכה נכשלה'};
-const templates = {background:'החלף את הרקע ב[תיאור הרקע]. שמור על המצולם ועל כיוון האור.',light:'Adjust the lighting to soft natural daylight. Preserve the scene and its original details.',remove:'הסר את [שם האובייקט] ושחזר את הרקע בהתאם למרקם ולפרספקטיבה.'};
+const templates = {realism:'Edit the requested area as a natural photograph. Preserve realistic texture, perspective, lighting and shadows; avoid artificial smoothing. Keep unrelated details unchanged.',background:'החלף את הרקע ב[תיאור הרקע]. שמור על המצולם ועל כיוון האור.',light:'Adjust the lighting to soft natural daylight. Preserve the scene and its original details.',remove:'הסר את [שם האובייקט] ושחזר את הרקע בהתאם למרקם ולפרספקטיבה.'};
 function lock(value) {
   busy = value;
   $('submit').disabled = value;
@@ -89,6 +89,7 @@ function renderFiles() {
   });
   if(files.length){const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);say('dimensions','מקור '+files[0].w+'×'+files[0].h+' · קלט '+w+'×'+h+' · פלט מתוכנן '+ow+'×'+oh);}
   else say('dimensions','התמונה הראשונה היא המקור. אפשר לצרף עד שתי תמונות ייחוס.');
+  hide('referenceNote',files.length<2);
 }
 async function inspect(blob) {
   if(blob.size>17*1024*1024) throw new Error('מגבלת ההעלאה היא 17 MiB לתמונה.');
@@ -152,14 +153,15 @@ async function poll(){
   try {const state=await (await api('/v1/jobs/'+current.id)).json();hide('retry');hide('discard');
     stage((phases[state.stage]||'ממתין לשרת')+(state.total?' · '+state.completed+' / '+state.total:''),state.completed,state.total);
     hide('cancel',state.stage!=='queued');
-    say('delay',Date.now()/1000-(state.updated||state.created)>90?'טרם התקבל עדכון נוסף. אפשר לצאת ולחזור לעריכה.':'');
+    const age=Date.now()/1000-(state.updated||state.created);
+    say('delay',age>90?'השרת עדיין לא דיווח על שלב חדש. אין לשלוח שוב; אפשר לצאת ולחזור לעריכה.':state.stage==='loading'?'המודל נטען לזיכרון. בהפעלה קרה ייתכן עיכוב.':state.inputs>1?'עריכה עם תמונת ייחוס עשויה להימשך יותר זמן.':'');
     if(state.stage==='done'){await finish(state);return;}
     if(state.stage==='failed'||state.stage==='cancelled'){await terminal(state.stage,state.error);return;}
   }catch(e){
     if(e.status===401){stopTimer();loginView();return;}
     if(e.status===404){stage('המשימה לא נמצאה בשרת');say('delay','אפשר לשלוח מחדש באותו מזהה או לסגור את המשימה.');
       hide('retry',Date.now()-current.created>=7*86400000);hide('discard',false);return;}
-    say('delay',navigator.onLine?'ממתין לחיבור תקין לשרת.':'אין חיבור לאינטרנט.');}
+    say('delay',e.status===425?'העיבוד הסתיים והשרת משלים את שמירת הקובץ.':navigator.onLine?'ממתין לחיבור תקין לשרת.':'אין חיבור לאינטרנט.');}
   finally{polling=false;}schedule();
 }
 $('cancel').onclick=async()=>{try{await api('/v1/jobs/'+current.id,{method:'DELETE'});await poll();}catch(e){fail(e);}};

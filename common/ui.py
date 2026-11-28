@@ -23,22 +23,23 @@ We work around it entirely at the app level:
     made off the request thread is scheduled with `request=None`, so ZeroGPU
     does NOT wire up the connection-liveness watchdog that would otherwise kill
     the GPU job when the client disconnects (see spaces/zero/client.py).
-  * The result is stashed in a process-wide cache keyed by a random `job_id`.
+  * Completed results are kept in a bounded disk cache keyed by a random `job_id`.
   * That `job_id` is persisted in the browser via `gr.BrowserState`
     (localStorage), so it survives a reload, a tab switch, or the page being
     frozen and thawed.
   * A `gr.Timer` polls the cache while a job is running, and `demo.load`
     reattaches to an in-flight (or just-finished) job when the page comes back.
 
-So you can hit Edit, switch away, and the result is waiting when you return.
+Results can be recovered while the cache remains available. Container replacement may discard jobs.
 """
 
 import random
-import threading
-import time
 import uuid
 
 import gradio as gr
+
+from common.jobs import JobStore, QueueFull
+from common.imgcodec import limit_size
 
 MAX_SEED = 2**31 - 1
 MAX_IMAGES_IN = 3
@@ -47,11 +48,6 @@ MAX_IMAGES_IN = 3
 # pick it up. Running jobs are never pruned.
 JOB_TTL_SECONDS = 3600
 POLL_INTERVAL_SECONDS = 1.5
-
-# Process-wide job store: job_id -> {status, images, seed, error, updated}.
-# status is one of "running" | "done" | "error".
-_JOBS: dict[str, dict] = {}
-_JOBS_LOCK = threading.Lock()
 
 # iOS Safari zooms into a focused input when its font-size is below 16px.
 CSS = """
@@ -79,51 +75,17 @@ def _to_pil_list(gallery):
     return images[:MAX_IMAGES_IN]
 
 
-def _set_job(job_id: str, **fields) -> None:
-    with _JOBS_LOCK:
-        job = _JOBS.setdefault(job_id, {})
-        job.update(fields)
-        job["updated"] = time.time()
-
-
-def _get_job(job_id: str):
-    with _JOBS_LOCK:
-        job = _JOBS.get(job_id)
-        return dict(job) if job else None
-
-
-def _prune_jobs() -> None:
-    now = time.time()
-    with _JOBS_LOCK:
-        stale = [
-            jid
-            for jid, job in _JOBS.items()
-            if job.get("status") in ("done", "error")
-            and now - job.get("updated", 0) > JOB_TTL_SECONDS
-        ]
-        for jid in stale:
-            _JOBS.pop(jid, None)
-
-
 def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
+    jobs = JobStore(ttl=JOB_TTL_SECONDS)
     def _worker(job_id, images, prompt, negative_prompt, seed,
                 true_cfg_scale, num_inference_steps, num_images):
         """Run the (potentially GPU-bound) edit off the request thread."""
-        try:
-            outputs = edit_fn(
-                images=images,
-                prompt=prompt,
-                negative_prompt=negative_prompt,
-                seed=seed,
-                true_cfg_scale=true_cfg_scale,
-                num_inference_steps=num_inference_steps,
-                num_images=num_images,
-            )
-            _set_job(job_id, status="done", images=outputs, seed=seed, error=None)
-        except gr.Error as e:
-            _set_job(job_id, status="error", error=str(e.message))
-        except Exception as e:  # surface backend errors in the UI
-            _set_job(job_id, status="error", error=f"Generation failed: {e}")
+        outputs = edit_fn(
+            images=images, prompt=prompt, negative_prompt=negative_prompt,
+            seed=seed, true_cfg_scale=true_cfg_scale,
+            num_inference_steps=num_inference_steps, num_images=num_images,
+        )
+        jobs.set(job_id, status="done", images=outputs, seed=seed, error=None)
 
     def submit(
         gallery,
@@ -144,25 +106,18 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         if randomize_seed:
             seed = random.randint(0, MAX_SEED)
 
-        _prune_jobs()
+        if len(prompt) > 4000 or len(negative_prompt or "") > 4000:
+            raise gr.Error("Prompts must be at most 4000 characters.")
+        images = [limit_size(img.convert("RGB")) for img in images]
         job_id = uuid.uuid4().hex
-        _set_job(job_id, status="running", images=None, seed=int(seed), error=None)
-
-        thread = threading.Thread(
-            target=_worker,
-            args=(
-                job_id,
-                images,
-                prompt.strip(),
-                (negative_prompt or "").strip() or " ",
-                int(seed),
-                float(true_cfg_scale),
-                int(num_inference_steps),
-                int(num_images),
-            ),
-            daemon=True,
-        )
-        thread.start()
+        try:
+            jobs.submit(
+                job_id, int(seed), _worker, images, prompt.strip(),
+                (negative_prompt or "").strip() or " ", int(seed),
+                float(true_cfg_scale), int(num_inference_steps), int(num_images),
+            )
+        except QueueFull as exc:
+            raise gr.Error(str(exc)) from exc
 
         # Outputs: job_state (-> localStorage), poll timer on, status, clear result.
         return (
@@ -170,7 +125,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
             gr.Timer(active=True),
             gr.update(
                 value="⏳ **Generating…** you can switch away — the result will be "
-                "waiting here when you come back."
+                "available when you come back if this server remains available."
             ),
             None,
         )
@@ -184,15 +139,15 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         if not job_id:
             return keep, keep, gr.Timer(active=False), keep
 
-        job = _get_job(job_id)
+        job = jobs.get(job_id)
         if job is None:
             # Unknown id (expired, or the Space restarted and lost the cache).
-            msg = "" if not on_load else ""
+            msg = "Result expired or server restarted. Submit the edit again."
             return keep, keep, gr.Timer(active=False), gr.update(value=msg)
 
         status = job.get("status")
-        if status == "running":
-            note = "⏳ **Still generating…** hang tight." if on_load else keep
+        if status in ("queued", "running"):
+            note = "⏳ **Queued…**" if status == "queued" else "⏳ **Generating…**"
             return keep, keep, gr.Timer(active=True), note
         if status == "error":
             return (
@@ -301,5 +256,5 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         # On (re)load, restore/attach to whatever job the browser remembers.
         demo.load(fn=reattach, inputs=[job_state], outputs=render_outputs)
 
-    demo.queue(max_size=32, default_concurrency_limit=8)
+    demo.queue(max_size=32, default_concurrency_limit=4)
     return demo

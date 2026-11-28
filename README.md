@@ -46,7 +46,7 @@ are also supported via `MODEL_URL`.
 | `MODAL_TOKEN_ID` | `ak-…` |
 | `MODAL_TOKEN_SECRET` | `as-…` |
 | `HF_TOKEN` | your write token |
-| `MODAL_AUTH_TOKEN` | *(optional)* any password — protects the backend API & Modal UI |
+| `MODAL_AUTH_TOKEN` | **required for Modal**: a strong private password — protects the backend API & Modal UI |
 
 When `MODAL_AUTH_TOKEN` is set, the API requires an
 `Authorization: Bearer <token>` header, and the Modal-hosted web UI asks for a
@@ -61,10 +61,7 @@ push to `main`). The job summary shows both URLs when done:
 - Modal web UI + API: `https://<workspace>--qwen-image-edit-rapid-web.modal.run`
 - Space: `https://huggingface.co/spaces/<you>/qwen-image-edit-rapid`
 
-The first deploy includes a warm-up run that downloads ~35 GB of weights into a
-Modal volume (can take 15–30 min). After that, cold starts are much faster and
-the container scales to zero after 5 idle minutes, so you only pay while
-generating.
+The first actual generation downloads model weights into a Modal volume. Automatic warm-up is disabled unless `MODAL_WARMUP=1`. Loading and idle grace periods are billable; the GPU scales to zero after 60 idle seconds by default.
 
 ### Optional repository *variables*
 
@@ -118,5 +115,16 @@ MODAL_ENDPOINT_URL=https://…modal.run python app.py
 - The UI accepts four active/queued jobs per web process, with one inference worker. Modal is capped at one GPU container and one web container by default.
 - Finished results are kept on private local disk for up to one hour (at most 32 finished jobs, pruned on activity). Set `JOB_STORE_DIR` to a dedicated writable persistent filesystem for same-volume restart recovery. A restart interrupts queued/running jobs; ephemeral container replacement can lose even completed results. Do not share this directory between web processes.
 - API uploads support PNG/JPEG/WebP, at most three images, 25 megapixels per image and 24 MiB of base64 text per image; inputs are resized to 2048 pixels on the longest side. Requests accept 1–28 steps, 1–4 outputs, CFG 1–10 and a valid seed. The API rejects invalid input before calling the GPU.
-- Set `MODAL_AUTH_TOKEN` for any non-public use. The Modal deployment is otherwise publicly accessible. Use an optional read-only `HF_READ_TOKEN` secret for private model downloads; the CI write token is no longer copied into the Space or Modal inference environment.
+- `MODAL_AUTH_TOKEN` is required for Modal deployment to prevent anonymous compute consumption. Use an optional read-only `HF_READ_TOKEN` secret for private model downloads; the CI write token is no longer copied into the Space or Modal inference environment.
 - CPU regression tests run on PRs. GPU inference, ZeroGPU disconnection recovery and live deployment must still be smoke-tested on the target environment before production rollout.
+
+## Modal Starter ($30 monthly credit) operating profile
+
+1. In Modal Workspace → Usage & Billing, set the workspace usage limit to $28–30 and the net spend limit to $0. Verify the displayed effective limits before deploying. Code limits alone cannot guarantee no out-of-pocket spend. See https://modal.com/docs/guide/budgets.
+2. Keep the L40S baseline and existing checkpoint. Do not silently fall back to a more expensive GPU or lower-quality inference. Smaller GPUs may require CPU offload and can cost more per successful edit.
+3. GitHub Actions variables: `MODAL_CPU=4` (physical cores), `MODAL_MEMORY_MIB=49152` (host RAM), `MODAL_GPU_IDLE_SECONDS=60`, `MODAL_WARMUP=0`. Leave `MODAL_GPU=L40S`. The 48 GiB host RAM reservation is conservative until observed startup peak is known.
+4. One GPU container maximum, zero minimum. The web CPU container also scales down. Keep the private API token enabled and do not publish it in a client or repository.
+5. Begin with one output, four inference steps and CFG 1.0. Do not assume more steps improve a distilled model. Use the existing private benchmark entrypoint only after confirming remaining credit; each invocation consumes GPU time. Example: `modal run modal_app.py::benchmark --image-path test.jpg --steps 4 --seed 42`. Use the same consented test image/prompt/seed for comparisons. Check latency, peak VRAM, actual billed compute and visual quality. No GPU benchmark runs automatically.
+6. At published rates, the L40S + 4 CPU cores + 48 GiB reserved RAM is approximately $2.53 per active hour before web resources and actual usage above reservations. $30 therefore buys at most about 11.9 hours at that reservation, including startup and idle time. This is an estimate, not a credit counter.
+
+Pricing: https://modal.com/pricing. No deployment or GPU test is required to review the CPU tests. Do not enable experimental GPU snapshots or aggressive host RAM reductions until measured on the target GPU.

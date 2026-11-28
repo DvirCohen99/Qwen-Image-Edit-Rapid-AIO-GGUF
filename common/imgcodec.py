@@ -3,7 +3,7 @@
 import base64
 import io
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 
 MAX_INPUT_SIDE = 2048
 MAX_IMAGE_PIXELS = 25_000_000

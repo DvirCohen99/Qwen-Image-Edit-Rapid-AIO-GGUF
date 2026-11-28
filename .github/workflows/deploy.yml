@@ -57,7 +57,7 @@ jobs:
         run: |
           set -o pipefail
           test -n "$MODAL_AUTH_TOKEN" || { echo "::error::MODAL_AUTH_TOKEN is required for quota protection"; exit 1; }
-          modal deploy modal_app.py 2>&1 | tee deploy.log
+          python scripts/modal_env.py modal deploy modal_app.py 2>&1 | tee deploy.log
           URL=$(grep -oE 'https://[A-Za-z0-9.-]+\.modal\.run' deploy.log | head -n1)
           if [ -z "$URL" ]; then
             echo "::error::Could not find the endpoint URL in modal deploy output"
@@ -69,7 +69,7 @@ jobs:
 
       - name: Warm up model (optional; incurs GPU charges)
         if: steps.creds.outputs.configured == 'true' && vars.MODAL_WARMUP == '1'
-        run: modal run modal_app.py::warmup
+        run: python scripts/modal_env.py modal run modal_app.py::warmup
         timeout-minutes: 75
 
   deploy-space:

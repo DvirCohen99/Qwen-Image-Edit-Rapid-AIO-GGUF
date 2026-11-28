@@ -18,6 +18,9 @@ jobs:
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
       MODAL_GPU: ${{ vars.MODAL_GPU }}
+      MODAL_CPU: ${{ vars.MODAL_CPU }}
+      MODAL_MEMORY_MIB: ${{ vars.MODAL_MEMORY_MIB }}
+      MODAL_GPU_IDLE_SECONDS: ${{ vars.MODAL_GPU_IDLE_SECONDS }}
       MODEL_URL: ${{ vars.MODEL_URL }}
       GGUF_URL: ${{ vars.GGUF_URL }}
       BASE_REPO: ${{ vars.BASE_REPO }}
@@ -46,7 +49,7 @@ jobs:
 
       - name: Install Modal CLI
         if: steps.creds.outputs.configured == 'true'
-        run: pip install modal pillow
+        run: pip install "modal>=1.1.4,<2" pillow
 
       - name: Deploy to Modal
         if: steps.creds.outputs.configured == 'true'
@@ -63,10 +66,10 @@ jobs:
           echo "### Modal backend deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Warm up model (first run downloads ~35 GB of weights)
-        if: steps.creds.outputs.configured == 'true'
+      - name: Warm up model (optional; incurs GPU charges)
+        if: steps.creds.outputs.configured == 'true' && vars.MODAL_WARMUP == '1'
         run: modal run modal_app.py::warmup
-        timeout-minutes: 60
+        timeout-minutes: 75
 
   deploy-space:
     name: Deploy standalone ZeroGPU Space to Hugging Face

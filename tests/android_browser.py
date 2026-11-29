@@ -18,7 +18,7 @@ with sync_playwright() as pw:
     page.goto("http://127.0.0.1:8765/")
     expect(page.locator("#pass")).to_be_visible()
     page.locator("#pass").fill("fixture-only")
-    page.locator("#auth button").click()
+    page.locator("#auth button[type=submit]").click()
     expect(page.locator("#workspace")).to_be_visible()
     assert "Android" in page.evaluate("navigator.userAgent")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

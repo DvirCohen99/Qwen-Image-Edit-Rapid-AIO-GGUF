@@ -1,6 +1,7 @@
 """Run against tests/mobile_fixture.py only. Set BROWSER_BIN for system Chromium."""
 import io
 import os
+from pathlib import Path
 from PIL import Image
 from playwright.sync_api import sync_playwright, expect
 
@@ -19,8 +20,22 @@ def run():
         manifest = ctx.request.get(base + "/manifest.webmanifest").json()
         assert manifest["display"] == "standalone" and manifest["start_url"] == "/"
         expect(page.locator("#install")).to_be_visible()
-        page.locator("#pass").fill("fixture-only")
-        page.locator("#auth button").click()
+        page.locator("#pass").fill("Dv")
+        page.locator("#auth button[type=submit]").click()
+        expect(page.locator("#loginError")).to_contain_text("הקישור הפרטי")
+        page.goto("about:blank")
+        page.goto(base + "/#device=" + "A"*43)
+        expect(page.locator("#deviceHint")).to_be_visible()
+        assert not page.evaluate("location.hash")
+        page.locator("#pass").fill("Dv")
+        page.locator("#togglePass").click()
+        expect(page.locator("#pass")).to_have_attribute("type", "text")
+        page.locator("#togglePass").click()
+        page.locator("#auth button[type=submit]").click()
+        expect(page.locator("#workspace")).to_be_visible()
+        page.locator("#exit").click()
+        page.locator("#pass").fill("Dv")
+        page.locator("#auth button[type=submit]").click()
         expect(page.locator("#workspace")).to_be_visible()
         for width in [320,360,390,430,768,1440]:
             page.set_viewport_size({"width":width,"height":860})
@@ -43,14 +58,24 @@ def run():
         page.locator("#apply").click()
         assert "Preserve" in page.locator("#prompt").input_value()
         page.locator("#permission").check()
+        screenshot_dir = os.getenv("BROWSER_SCREENSHOTS")
+        if screenshot_dir:
+            Path(screenshot_dir).mkdir(exist_ok=True)
+            page.screenshot(path=str(Path(screenshot_dir) / "editor.png"), full_page=True)
         initial=ctx.request.get(base+"/fixture/count/calls").json()
         page.locator("#submit").evaluate("(button)=>{button.click();button.click()}")
-        expect(page.locator("#phase")).to_contain_text("ממתין")
+        expect(page.locator("#timeline [aria-current=step]")).to_be_visible()
+        assert page.locator("#status").get_attribute("data-phase") == "working"
+        if screenshot_dir:
+            page.locator("#status").screenshot(path=str(Path(screenshot_dir) / "loading.png"))
         page.reload()
         ctx.set_offline(True)
         expect(page.locator("#network")).to_contain_text("אין חיבור")
         ctx.set_offline(False)
         expect(page.locator("#result")).to_be_visible(timeout=25000)
+        expect(page.locator("#preview")).to_be_visible()
+        if screenshot_dir:
+            page.locator("#result").screenshot(path=str(Path(screenshot_dir) / "result.png"))
         for width in (320,360,390,430,768,1440):
             page.set_viewport_size({"width":width,"height":860})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"),width

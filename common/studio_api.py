@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import re
 import time
 from pathlib import Path
 
@@ -14,10 +15,14 @@ from starlette.concurrency import run_in_threadpool
 from common.studio_jobs import JobError
 
 BODY_LIMIT = 72 * 1024 * 1024
+SESSION_AGE = 86400
+DEVICE_AGE = 90 * 86400
+DEVICE_PIN = b"Dv"
+INVITE_PATTERN = re.compile(r"[a-zA-Z0-9_-]{43}")
 
 
-def build_api(jobs, password, assets, secure=True, release=None):
-    if not password:
+def build_api(jobs, password, assets, secure=True, release=None, device_digest=None):
+    if not password or password.encode() == DEVICE_PIN:
         raise RuntimeError("Studio credential is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     asset_dir = Path(assets)
@@ -26,13 +31,32 @@ def build_api(jobs, password, assets, secure=True, release=None):
     def sign(message):
         return hmac.new(secret, ("studio-session/" + message).encode(), hashlib.sha256).hexdigest()
 
+    def signed_cookie(kind, age):
+        payload = f"{int(time.time()) + age}.{secrets.token_hex(16)}"
+        return f"{payload}.{sign(kind + '/' + payload)}"
+
+    def valid_cookie(value, kind):
+        try:
+            payload, signature = value.rsplit(".", 1)
+            expiry, _nonce = payload.split(".", 1)
+            return int(expiry) > time.time() and hmac.compare_digest(
+                signature, sign(kind + "/" + payload)
+            )
+        except (ValueError, TypeError):
+            return False
+
+    device_kind = f"device/{device_digest}"
+
     def authorize(request):
         cookie = request.cookies.get("studio", "")
+        if valid_cookie(cookie, "session"):
+            return
+        # Preserve sessions issued by the previous release until their original expiry.
         try:
             expiry, signature = cookie.split(".")
             if int(expiry) > time.time() and hmac.compare_digest(signature, sign(expiry)):
                 return
-        except (ValueError, UnicodeError, TypeError):
+        except (ValueError, TypeError):
             pass
         supplied = request.headers.get("authorization", "").encode()
         if not hmac.compare_digest(supplied, b"Bearer " + secret):
@@ -74,12 +98,24 @@ def build_api(jobs, password, assets, secure=True, release=None):
     async def login(request: Request):
         data = await read_body(request, 8192)
         value = data.get("password")
-        if not isinstance(value, str) or not hmac.compare_digest(value.encode(), secret):
-            raise HTTPException(401, "סיסמה שגויה")
-        expiry = str(int(time.time()) + 86400)
+        value = value.encode() if isinstance(value, str) else b""
+        invite = data.get("deviceInvite")
+        enroll = bool(
+            device_digest and isinstance(invite, str) and INVITE_PATTERN.fullmatch(invite)
+            and hmac.compare_digest(hashlib.sha256(invite.encode()).hexdigest(), device_digest)
+        )
+        device = bool(device_digest and valid_cookie(request.cookies.get("studio_device", ""), device_kind))
+        pin = hmac.compare_digest(value, DEVICE_PIN)
+        if not hmac.compare_digest(value, secret) and not (pin and (device or enroll)):
+            if pin and device_digest:
+                raise HTTPException(401, "פתח את הקישור הפרטי לסטודיו בדפדפן הזה ואז הזן את הקוד.")
+            raise HTTPException(401, "הקוד או הסיסמה שגויים")
         response = Response(status_code=204)
-        response.set_cookie("studio", expiry + "." + sign(expiry), max_age=86400,
+        response.set_cookie("studio", signed_cookie("session", SESSION_AGE), max_age=SESSION_AGE,
                             secure=secure, httponly=True, samesite="strict")
+        if enroll and pin:
+            response.set_cookie("studio_device", signed_cookie(device_kind, DEVICE_AGE), max_age=DEVICE_AGE,
+                                secure=secure, httponly=True, samesite="strict")
         return response
 
     @app.get("/session")

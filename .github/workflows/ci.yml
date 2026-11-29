@@ -53,11 +53,19 @@ jobs:
       - name: Exercise mobile studio in browser
         env:
           BROWSER_ENGINE: ${{ matrix.engine }}
+          BROWSER_SCREENSHOTS: browser-screenshots
         run: |
           PYTHONPATH=.:tests python -m uvicorn mobile_fixture:app --port 8765 > fixture.log 2>&1 &
           trap 'kill $!' EXIT
           for i in {1..30}; do curl -fsS http://127.0.0.1:8765/health && break; sleep 1; done
           python tests/browser_acceptance.py
+      - uses: actions/upload-artifact@v4
+        if: matrix.engine == 'chromium' && always()
+        with:
+          name: mobile-studio-screens
+          path: browser-screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 22

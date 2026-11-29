@@ -227,8 +227,11 @@ def web():
 
     jobs = StudioJobs(records, lambda payload, key: process_job.spawn(payload, key).object_id,
                       lambda call_id: modal.FunctionCall.from_id(call_id).get(timeout=0))
+    # SHA-256 verifier of the owner’s random device-link token.
+    device_digest = "137f8bee9cf5a1129688a30527a733c37bb455277672eaaeb489e2e20fe07b25"
     return build_api(jobs, os.environ.get("MODAL_AUTH_TOKEN", "").strip(), "/studio_web",
-                     release=os.getenv("STUDIO_RELEASE"))
+                     release=os.getenv("STUDIO_RELEASE"),
+                     device_digest=device_digest)
 
 
 @app.local_entrypoint()

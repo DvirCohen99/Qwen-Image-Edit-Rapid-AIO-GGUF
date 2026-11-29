@@ -48,7 +48,7 @@ def run(endpoint, password, revision):
         page.on("response", track)
         page.goto(endpoint, timeout=120000)
         page.locator("#pass").fill(password)
-        page.locator("#auth button").click()
+        page.locator("#auth button[type=submit]").click()
         expect(page.locator("#workspace")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.locator("#pick").set_input_files(original_path)

@@ -1,5 +1,6 @@
 """CPU-only transport fixture for browser tests. It never imports the model."""
 from pathlib import Path
+from hashlib import sha256
 import time
 import threading
 from PIL import Image
@@ -36,7 +37,8 @@ def spawn(payload, key):
 
 
 app = build_api(StudioJobs(records,spawn,lambda k:outputs[k]), "fixture-only",
-                Path(__file__).resolve().parents[1]/"studio_web", secure=False)
+                Path(__file__).resolve().parents[1]/"studio_web", secure=False,
+                device_digest=sha256(b"A"*43).hexdigest())
 
 
 @app.get("/fixture/count/calls")

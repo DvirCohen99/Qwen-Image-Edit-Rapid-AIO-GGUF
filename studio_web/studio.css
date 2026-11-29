@@ -199,7 +199,8 @@ input:not([type=file],[type=checkbox],[type=range]), textarea {
   border-radius: 11px;
 }
 textarea { resize: vertical; min-height: 85px; }
-textarea::placeholder { color: #b8aaa0; }
+textarea:placeholder-shown { direction: rtl; }
+textarea::placeholder { color: var(--muted); }
 #negative { min-height: 62px; }
 .prompt-tools { gap: 5px; margin-block: 4px 0; }
 .prompt-tools button, .prompt-tools select { font-size: 13px; }

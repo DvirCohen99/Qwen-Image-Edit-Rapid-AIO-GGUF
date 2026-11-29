@@ -24,7 +24,7 @@ def visible_skin(image):
     raster = image.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
     result = _segmenter().segment(mp.Image(image_format=mp.ImageFormat.SRGB,
                                           data=np.asarray(raster)))
-    labels = result.category_mask.numpy_view()
+    labels = result.category_mask.numpy_view().reshape(raster.height, raster.width)
     mask = ((labels == 2) | (labels == 3)).astype(np.uint8) * 255
     return Image.fromarray(mask).resize(image.size, Image.Resampling.NEAREST)
 

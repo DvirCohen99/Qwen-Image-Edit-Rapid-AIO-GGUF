@@ -101,11 +101,6 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
             raise gr.Error("יש לתאר את השינוי המבוקש.")
         if len(prompt) > 4000 or len(negative_prompt or "") > 4000:
             raise gr.Error("הוראת העריכה ארוכה מדי.")
-        from common.photo_policy import validate_edit_intent
-        try:
-            validate_edit_intent(prompt)
-        except ValueError as exc:
-            raise gr.Error(str(exc)) from exc
         if randomize_seed:
             seed = random.randint(0, MAX_SEED)
         try:

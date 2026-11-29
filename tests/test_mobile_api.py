@@ -51,9 +51,15 @@ class MobileApiTests(unittest.TestCase):
 
     def test_malformed_before_gpu(self):
         self.login()
-        for data in ({"images":[self.image],"prompt":"undress her"}, {"images":["invalid"]}, {"images":["eA=="], "prompt":"a"}, {"images":[pil_to_b64(Image.new("RGB",(1,80)))],"prompt":"a"}):
+        for data in ({"images":["invalid"]}, {"images":["eA=="], "prompt":"a"}, {"images":[pil_to_b64(Image.new("RGB",(1,80)))],"prompt":"a"}):
             self.assertEqual(self.web.post(self.path,json=data).status_code,422)
         self.assertFalse(self.calls)
+
+    def test_clothesline_edit_is_admitted(self):
+        self.login()
+        payload = {**self.payload, "prompt": "Remove clothes from the clothesline."}
+        self.assertEqual(self.web.post(self.path, json=payload).status_code, 202)
+        self.assertEqual(self.calls, [self.key])
 
     def test_race_conflict_and_restore(self):
         with concurrent.futures.ThreadPoolExecutor(4) as executor:

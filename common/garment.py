@@ -51,8 +51,7 @@ def prepare_garment(image, mask):
     return box, image.crop(box), native.crop(box)
 
 
-def composite_garment(original, rendered, box, mask, *, target="garment",
-                      preserve_texture=False, skin_mask=None):
+def composite_garment(original, rendered, box, mask, *, target="garment", preserve_texture=False):
     """Blend inward while keeping every pixel outside the mask identical."""
     # An outlined area crosses surfaces, so it needs a wider interior transition.
     # A classified garment edge follows a seam and needs a much narrower one.
@@ -71,11 +70,7 @@ def composite_garment(original, rendered, box, mask, *, target="garment",
         )
         alpha = Image.composite(mask, alpha, color_change)
     if preserve_texture:
-        texture = restore_texture(source, patch)
-        if skin_mask is not None:
-            # Keep the standard material restoration on everything except detected skin.
-            texture = Image.composite(restore_skin_texture(source, patch, skin_mask), texture, skin_mask)
-        patch = texture
+        patch = restore_texture(source, patch)
     result = original.copy()
     result.paste(patch, box, alpha)
     return result

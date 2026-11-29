@@ -182,19 +182,10 @@ class Model:
         )
         report(key, "saving")
         if local:
-            from PIL import Image
-            from common.garment import composite_garment, garment_mask, inspect_local_edit
+            from common.garment import composite_garment, inspect_local_edit
 
-            skin = payload.get("skin_mask")
-            if target == "skin":
-                skin = mask
-            elif skin and target == "manual" and profile == "precision":
-                skin = garment_mask(skin, kind="skin").resize(original.size, Image.Resampling.NEAREST).crop(box)
-            else:
-                skin = None
-            hints["skin_texture"] = bool(skin is not None and skin.getbbox())
             outputs = [composite_garment(original, img, box, mask, target=target,
-                                         preserve_texture=profile == "precision", skin_mask=skin)
+                                         preserve_texture=profile == "precision")
                        for img in outputs]
             hints["reviews"] = [inspect_local_edit(original, img, box, mask) for img in outputs]
         elif payload.get("selection"):
@@ -262,8 +253,7 @@ def process_job(payload: dict, key: str):
     start = time.monotonic()
     try:
         result = Model().generate.remote(payload, key)
-        if payload.get("garment_mask") and payload.get("mask_target", "garment") == "garment":
-            refine_revealed_skin(payload, result)
+        refine_photo_skin(payload, result)
     except Exception as exc:
         import logging
         logging.exception("Studio inference failed for %s", key)
@@ -275,31 +265,16 @@ def process_job(payload: dict, key: str):
     return result
 
 
-def refine_revealed_skin(payload, result):
+def refine_photo_skin(payload, result):
     import logging
 
-    from PIL import Image
-    from common.garment import garment_mask
-    from common.imgcodec import b64_to_pil, pil_to_b64
     try:
-        from common.skin_match import match_revealed_skin, visible_skin
+        from common.skin_match import refine_result_skin
 
-        original = b64_to_pil(payload["images"][0])
-        source_skin = visible_skin(original)
-        if not source_skin.getbbox():
-            return
-        selected = garment_mask(payload["garment_mask"]).resize(original.size, Image.Resampling.NEAREST)
-        matched = []
-        for index, encoded in enumerate(result["images"]):
-            edited = b64_to_pil(encoded, output=True).convert("RGB")
-            output, pixels = match_revealed_skin(original, edited, selected, source_skin,
-                                                 visible_skin(edited), payload["seed"] + index)
-            if pixels:
-                result["images"][index] = pil_to_b64(output)
-            matched.append(pixels)
-        result["metrics"]["revealed_skin_pixels"] = matched
+        refine_result_skin(payload, result)
     except Exception:
-        logging.exception("Source-based skin matching could not be completed")
+        # Keep a valid model render deliverable if the optional CPU runtime fails.
+        logging.exception("Photographic skin refinement could not be completed")
 
 
 @app.function(image=web_image, min_containers=0, max_containers=1, cpu=0.5,

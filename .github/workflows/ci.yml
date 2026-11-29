@@ -61,7 +61,10 @@ jobs:
           lighting = {"images": [pil_to_b64(photo)], "prompt": "Lift shadows across the entire photograph"}
           light_settings = configure_automatic_photo(lighting, automatic_scope(lighting))
           assert light_settings == {**lighting, "automatic_photo_scope": "scene"}
-          print("Full-frame lighting preserved the complete photo scope")
+          body = {**lighting, "prompt": "Make all the skin across the body look natural, keeping the clothing."}
+          body_settings = configure_automatic_photo(body, automatic_scope(body))
+          assert body_settings == {**body, "automatic_photo_scope": "scene"}
+          print("Lighting and body skin requests preserved the complete photo scope")
 
           fixture = Path("prior-portrait")
           source = Image.open(fixture / "low-light-original.png").convert("RGB")

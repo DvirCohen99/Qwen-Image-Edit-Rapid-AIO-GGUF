@@ -180,9 +180,9 @@ class Model:
                 hints["portrait_box"] = list(box)
         automatic = payload.get("automatic_photo_scope")
         if automatic == "scene":
-            from common.photo_routing import SCENE_LIGHT_GUIDANCE
+            from common.photo_routing import SCENE_PHOTO_GUIDANCE
 
-            prompt += SCENE_LIGHT_GUIDANCE
+            prompt += SCENE_PHOTO_GUIDANCE
         if automatic:
             hints["automatic_photo_scope"] = automatic
         outputs = run_edit(

@@ -72,3 +72,50 @@ class AutomaticPhotoRoutingTest(unittest.TestCase):
                 self.assertIsNotNone(delta.getbbox())
                 exterior = ImageChops.invert(self.face.resize(result.size, Image.Resampling.NEAREST)).convert("RGB")
                 self.assertIsNone(ImageChops.multiply(delta, exterior).getbbox())
+
+    def test_full_body_skin_request_is_full_frame_even_if_one_face_is_visible(self):
+        for prompt in ["Make all the skin across the body look natural, keeping the clothing.",
+                       "תעשה שהעור בכל הגוף ייראה מציאותי"]:
+            with self.subTest(prompt=prompt):
+                data = self.payload(prompt)
+                self.assertEqual(automatic_scope(data), "scene")
+                def clothed_skin(_image, *, require_clothing):
+                    self.assertTrue(require_clothing)
+                    return self.face
+                self.assertEqual(configure_automatic_photo(data, "scene", segment=clothed_skin),
+                                 {**data, "automatic_photo_scope": "scene"})
+                self.assertIs(configure_automatic_photo(
+                    data, "scene", segment=lambda *_a, **_k: Image.new("L", (512, 512))), data)
+
+    def test_body_tone_detail_uses_visible_skin_without_touching_clothing(self):
+        import math
+
+        from PIL import ImageFilter, ImageStat
+        from common.garment import restore_skin_texture
+
+        source = Image.new("RGB", (128, 96))
+        source.putdata([(int(156 + 16 * math.sin(x / 4)), int(113 + 16 * math.sin(x / 4)),
+                         int(97 + 16 * math.sin(x / 4)))
+                        for y in range(source.height) for x in range(source.width)])
+        edited = ImageChops.add(source.filter(ImageFilter.GaussianBlur(6)),
+                                Image.new("RGB", source.size, (14, 14, 14)))
+        exposed = Image.new("L", source.size)
+        ImageDraw.Draw(exposed).rectangle((8, 12, 119, 82), fill=255)
+        arms_and_legs = Image.new("L", source.size)
+        for region in [(12, 20, 42, 70), (70, 20, 112, 70)]:
+            ImageDraw.Draw(arms_and_legs).rectangle(region, fill=255)
+        basic = restore_skin_texture(source, edited, exposed)
+        detailed = restore_skin_texture(source, edited, exposed, body_mask=arms_and_legs)
+        delta = ImageChops.difference(basic, detailed)
+        self.assertIsNotNone(delta.getbbox())
+        unaffected = ImageChops.invert(arms_and_legs).convert("RGB")
+        self.assertIsNone(ImageChops.multiply(delta, unaffected).getbbox())
+        def tone_distance(image):
+            source_luma = source.convert("L")
+            luma = image.convert("L")
+            def mid_band(channel):
+                return ImageChops.subtract(channel.filter(ImageFilter.GaussianBlur(3.6)),
+                                           channel.filter(ImageFilter.GaussianBlur(6.8)), offset=128)
+            return ImageStat.Stat(ImageChops.difference(mid_band(source_luma), mid_band(luma)),
+                                  arms_and_legs).mean[0]
+        self.assertLess(tone_distance(detailed), tone_distance(basic))

@@ -42,10 +42,23 @@ _SCENE_HEBREW = re.compile(
     r"(?:התאורה|הצללים|החשיפה) (?:בכל התמונה|בכל הצילום|בתמונה|בצילום)(?: (?:מעט|קצת))?)"
 )
 
-SCENE_LIGHT_GUIDANCE = (
-    "\nApply the requested lighting change throughout the frame. For already visible skin in the face, arms, hands and legs, "
-    "retain the original photographic skin detail, subtle color variation and shadows consistent with "
-    "the requested light. Keep the existing people, clothing and framing."
+_BODY_REQUEST = re.compile(
+    r"(?:please )?(?:make|keep) (?:all )?(?:the )?(?:visible )?"
+    r"(?:skin|body skin|skin texture)(?: (?:across|on|of) (?:the )?(?:body|whole body|entire body|arms|hands|legs))?"
+    r" (?:look )?(?:more )?(?:natural|photorealistic|realistic)"
+    r"(?:,? (?:while )?(?:keeping|preserving) (?:the )?(?:original )?(?:clothing|pose))?"
+)
+_BODY_HEBREW = re.compile(
+    r"(?:בבקשה )?(?:תן|תיתן|תעשה|עשה) (?:ל)?(?:את )?(?:ש)?(?:כל )?"
+    r"(?:מרקם )?(?:ה)?עור(?: (?:בכל הגוף|בגוף|בידיים|בזרועות|ברגליים))? "
+    r"(?:ש?יי?ראה |להיראות |שיהיה |מרקם |מראה )?(?:יותר )?(?:טבעי|מציאותי|ריאליסטי)"
+    r"(?:,? (?:ושמור|שמור|בלי לשנות) (?:על |את )?(?:הבגדים|הלבוש|התנוחה))?"
+)
+SCENE_PHOTO_GUIDANCE = (
+    "\nApply the requested edit at its original scope throughout the full frame. Preserve existing people, "
+    "clothing coverage, pose and framing. Keep already visible skin on the face, arms, hands and legs "
+    "photographic, with irregular fine detail at the camera scale, subtle local tone variation, "
+    "and highlights and shadows consistent with anatomy and requested light."
 )
 
 
@@ -56,7 +69,7 @@ def automatic_scope(payload):
     prompt = " ".join(payload["prompt"].casefold().split()).rstrip(".! ")
     if _FACE_REQUEST.fullmatch(prompt) or _FACE_HEBREW.fullmatch(prompt):
         return "portrait"
-    if _SCENE_REQUEST.fullmatch(prompt) or _SCENE_HEBREW.fullmatch(prompt):
+    if any(pattern.fullmatch(prompt) for pattern in (_SCENE_REQUEST, _SCENE_HEBREW, _BODY_REQUEST, _BODY_HEBREW)):
         return "scene"
     return None
 
@@ -67,7 +80,7 @@ def configure_automatic_photo(payload, scope, *, segment=visible_skin):
         return payload
     original = b64_to_pil(payload["images"][0])
     if scope == "scene":
-        if not segment(original).getbbox():
+        if not segment(original, require_clothing=True).getbbox():
             return payload
         return {**payload, "automatic_photo_scope": "scene"}
 

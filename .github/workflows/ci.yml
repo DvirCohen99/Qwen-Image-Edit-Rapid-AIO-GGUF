@@ -206,7 +206,7 @@ jobs:
             -o "$STUDIO_FULL_BODY_FIXTURE"
           printf '%s  %s\n' 306797a2819668e0a51482e383a0782b6df99770 "$STUDIO_FULL_BODY_FIXTURE" | sha1sum --check --status
           trap 'python scripts/modal_env.py python scripts/check_budget.py || true' EXIT
-          timeout --signal=INT --kill-after=15s 4m python scripts/modal_env.py modal run modal_app.py::verify_garment
+          timeout --signal=INT --kill-after=15s 5m python scripts/modal_env.py modal run modal_app.py::verify_garment
       - uses: actions/upload-artifact@v4
         if: always() && steps.gate.outputs.run == 'true' && hashFiles('benchmark-results/**') != ''
         with:

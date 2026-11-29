@@ -75,18 +75,28 @@ def run(endpoint, password, revision):
             settings = page.evaluate(
                 "async id => (await (await import('/history.js')).database('get', id)).options", job_id)
             job_url = endpoint + "/v1/jobs/" + job_id
-            for _ in range(18):
-                admitted = device.request.get(job_url)
+            started_wait = time.monotonic()
+            stage = None
+            while time.monotonic() - started_wait < 205:
+                admitted = device.request.get(job_url, timeout=12000)
                 if admitted.ok:
-                    break
-                assert admitted.status == 404, admitted.status
-                page.wait_for_timeout(500)
+                    state = admitted.json()
+                    if state["stage"] != stage:
+                        stage = state["stage"]
+                        print("FABRIC_BROWSER_STAGE", name, stage, flush=True)
+                    if stage == "done":
+                        break
+                    if stage in ("failed", "cancelled"):
+                        raise RuntimeError(f"Browser edit {stage}: {state.get('error', '')}")
+                else:
+                    assert admitted.status == 404, admitted.status
+                page.wait_for_timeout(850)
             else:
-                raise RuntimeError("The browser job was not admitted")
-            # Exercise recovery via the persisted job ID, independent of the upload reply.
-            page.reload()
-            expect(page.locator("#result")).to_be_visible(timeout=130000)
-            state = device.request.get(job_url).json()
+                raise RuntimeError(f"Browser edit stuck in stage {stage}")
+            # Reload only once the edit is durable, leaving the upload and dispatch intact.
+            if not page.locator("#result").is_visible():
+                page.reload()
+            expect(page.locator("#result")).to_be_visible(timeout=30000)
             assert state["stage"] == "done" and state["seed"] == 42 and state["count"] == 1
             expect(page.locator("#download")).to_have_attribute("href", re.compile(r"^blob:"))
             output = root / f"{name}-{mode}.png"

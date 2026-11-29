@@ -48,7 +48,7 @@ def run():
             expect(installed.locator("#pairLink")).to_be_visible()
             installed.locator("#pairLink").fill("https://other.invalid/#device=" + "A"*43)
             installed.locator("#auth button[type=submit]").click()
-            expect(installed.locator("#loginError")).to_contain_text("הקישור הפרטי המלא")
+            expect(installed.locator("#loginError")).to_contain_text("קישור הכניסה הפרטי המלא")
             assert not app.cookies()
             installed.locator("#pairLink").fill(base + "/#device=" + "A"*43)
             installed.locator("#auth button[type=submit]").click()

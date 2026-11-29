@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from common.studio_jobs import JobError
@@ -21,10 +22,13 @@ DEVICE_PIN = b"Dv"
 INVITE_PATTERN = re.compile(r"[a-zA-Z0-9_-]{43}")
 
 
-def build_api(jobs, password, assets, secure=True, release=None, device_digest=None, read_budget=None):
+def build_api(jobs, password, assets, secure=True, release=None, device_digest=None, read_budget=None,
+              garment_assets=None):
     if not password or password.encode() == DEVICE_PIN:
         raise RuntimeError("Studio credential is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    if garment_assets:
+        app.mount('/garment-assets', StaticFiles(directory=garment_assets), name='garment-assets')
     asset_dir = Path(assets)
     secret = password.encode()
 
@@ -70,6 +74,10 @@ def build_api(jobs, password, assets, secure=True, release=None, device_digest=N
         response.headers.update({"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
+        if request.url.path == "/":
+            response.headers["Content-Security-Policy"] += "; script-src 'self' 'wasm-unsafe-eval'"
+        elif request.url.path.startswith("/garment-assets/"):
+            response.headers["Cache-Control"] = "public, max-age=86400"
         return response
 
     @app.exception_handler(JobError)
@@ -194,7 +202,7 @@ def build_api(jobs, password, assets, secure=True, release=None, device_digest=N
 
     @app.get("/{name}")
     def asset(name: str):
-        if name not in {"studio.css", "studio.js", "history.js", "selection.js", "sw.js", "manifest.webmanifest", "icon.png", "icon512.png"}:
+        if name not in {"studio.css", "studio.js", "history.js", "selection.js", "garment.js", "sw.js", "manifest.webmanifest", "icon.png", "icon512.png"}:
             raise HTTPException(404)
         return FileResponse(asset_dir / name)
 

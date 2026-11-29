@@ -1,7 +1,8 @@
 """Validate all public inference inputs before spending GPU time."""
 import math
 import random
-from common.selection import polygons
+from common.selection import polygons, selection_mask
+from common.garment import garment_mask
 from common.imgcodec import b64_to_pil, pil_to_b64, output_size
 
 MAX_SEED = 2**31 - 1
@@ -29,16 +30,38 @@ def validate_payload(payload):
         raise ValueError("Provide 1–3 input images")
     # Validate and normalize inputs before GPU allocation.
     normalized = []
+    primary_size = None
     for encoded in images:
         img = b64_to_pil(encoded)
         output_size(img.size)
+        if primary_size is None:
+            primary_size = img.size
         normalized.append(pil_to_b64(img))
     images = normalized
     seed = payload.get("seed")
     if seed is None:
         seed = random.randint(0, MAX_SEED)
+    shapes = polygons(payload.get("selection"))
+    garment = payload.get("garment_mask")
+    target = payload.get("mask_target", "garment")
+    if target not in ("garment", "background"):
+        raise ValueError("Invalid smart selection target")
+    if "mask_target" in payload and garment is None:
+        raise ValueError("A smart selection requires a mask")
+    if garment is not None:
+        if shapes:
+            raise ValueError("Use one selection mode")
+        garment_mask(garment)
+    profile = payload.get("quality_profile", "realism" if garment is not None else "preview")
+    if profile not in ("preview", "realism", "precision"):
+        raise ValueError("Invalid quality profile")
+    if profile != "preview" and not garment:
+        if not shapes or not selection_mask(primary_size, shapes)[0].getbbox():
+            raise ValueError("Select a region for the chosen quality profile")
     return {
-        "prompt": prompt.strip(), "images": images, "selection": polygons(payload.get("selection")),
+        "prompt": prompt.strip(), "images": images, "selection": shapes,
+        "quality_profile": profile,
+        **({"garment_mask": garment, "mask_target": target} if garment is not None else {}),
         "negative_prompt": negative.strip() or " ",
         "seed": _number(seed, "seed", 0, MAX_SEED, True),
         "true_cfg_scale": _number(payload.get("true_cfg_scale", 1.0), "true_cfg_scale", 1, 10),

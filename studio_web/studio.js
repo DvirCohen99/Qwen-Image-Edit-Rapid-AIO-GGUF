@@ -1,5 +1,6 @@
 import {database} from './history.js';
 import {selection} from './selection.js';
+import {assessPose} from './garment.js';
 const $ = id => document.getElementById(id);
 const hide = (id, hidden = true) => { $(id).hidden = hidden; };
 const say = (id, message) => { if ($(id).textContent !== (message || '')) $(id).textContent = message || ''; };
@@ -112,7 +113,8 @@ async function enter() {
     if (!current) { localStorage.removeItem(idKey); return; }
     files = [...current.files];
     renderFiles();
-    selection.restore(current.options.selection || []);
+    $('qualityProfile').value = current.options.quality_profile || 'preview';
+    selection.restore(current.options);
     if (current.status === 'done' && current.outputs?.length) { await showResult(current); return; }
     lock(true); beginStatus(current.created); stage('משחזר את המשימה'); await poll();
   }
@@ -225,13 +227,20 @@ function renderFiles() {
     const input=document.createElement('input');input.type='file';input.accept='image/jpeg,image/png,image/webp';input.onchange=async()=>{try{if(input.files[0])files[i]=await inspect(input.files[0]);renderFiles();}catch(e){fail(e);}};
     replace.append(input);row.append(replace);$('files').append(row);
   });
-  if(files.length){
-    const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);
-    $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
-      ' · פלט מתוכנן ',sizeLabel(ow,oh));
-  }
+  updateDimensions();
   hide('referenceNote',files.length<2);
 }
+function updateDimensions() {
+  if(files.length){
+    const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);
+    const local = selection.hasGarment() || $('qualityProfile').value !== 'preview';
+
+    $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
+      ' · פלט מתוכנן ',sizeLabel(local ? w : ow, local ? h : oh));
+  }
+}
+$('stage').addEventListener('selectionchange', updateDimensions);
+$('qualityProfile').onchange = updateDimensions;
 async function inspect(blob) {
   if(blob.size>17*1024*1024) throw new Error('מגבלת ההעלאה היא 17 MiB לתמונה.');
   if(!['image/jpeg','image/png','image/webp'].includes(blob.type)) throw new Error('יש לבחור JPEG, PNG או WebP.');
@@ -261,7 +270,14 @@ $('stage').ondrop = event => {
 };
 function options() {
   for(const id of ['steps','count','cfg','seed']) if(!$(id).checkValidity() || (id!=='seed' && !$(id).value)) throw new Error('בדוק את ההגדרות המתקדמות.');
-  return {selection:selection.value(),prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
+  const selected = selection.value();
+  const configured = $('qualityProfile').value;
+  if (configured !== 'preview' && !selected.garment_mask && !selected.selection.length) {
+    $('area').open = true;
+    throw new Error('למצב האיכות שנבחר יש לזהות בגד או לסמן אזור.');
+  }
+  const quality_profile = selected.garment_mask && configured === 'preview' ? 'realism' : configured;
+  return {...selected, quality_profile, prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
 }
 function encode(blob) {return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=()=>rej(new Error('קריאת קובץ נכשלה'));r.readAsDataURL(blob);});}
 function post(job, payload) {return new Promise((resolve,reject)=>{
@@ -322,10 +338,23 @@ async function finish(state) {
   try {stage('מוריד את התוצאה',undefined,undefined,'done'); const outputs=[];
     for(let i=0;i<state.count;i++)outputs.push(await (await api('/v1/jobs/'+current.id+'/output/'+i)).blob());
     const completed={...current,status:'done',outputs,seed:state.seed,seconds:state.seconds,
-      model:state.metrics?.model, base:state.metrics?.base, scheduler:state.metrics?.scheduler};
+      model:state.metrics?.model, base:state.metrics?.base, scheduler:state.metrics?.scheduler,
+      reviews:state.metrics?.reviews || []};
     try{await database('put',completed);}catch{say('error','אין די מקום להיסטוריה. אפשר להוריד את התוצאה כעת.');}
     current=completed;stopTimer();lock(false);await showResult(completed);
     void refreshBudget();
+    if (completed.options.quality_profile === 'precision') {
+      $('result').dataset.poseReview = 'checking';
+      void assessPose(completed.files[0].blob, completed.outputs[0]).then(warning => {
+        if (displayed === completed) $('result').dataset.poseReview = 'done';
+        if (!warning) return;
+        completed.poseWarning = warning;
+        if (displayed === completed && index === 0) showReview(completed, 0);
+        return database('put', completed);
+      }).catch(() => {
+        if (displayed === completed) $('result').dataset.poseReview = 'unavailable';
+      });
+    }
   }finally{finishing=false;}
 }
 async function showResult(job){
@@ -341,8 +370,15 @@ async function showResult(job){
   hide('status');hide('result',false);select(0);reveal('result');
 }
 function resetCompare(){hide('before');hide('slideLabel');$('viewer').classList.remove('side','zoom');$('before').style.clipPath='';}
+function showReview(job, which) {
+  const warnings = [];
+  if (job.reviews?.[which]?.warning === 'weak_edit') warnings.push('השינוי באזור המסומן קטן. כדאי לבדוק את התוצאה.');
+  if (which === 0 && job.poseWarning) warnings.push('כדאי לבדוק את התנוחה ותווי הפנים בהשוואה למקור.');
+  say('reviewNote', warnings.join(' '));
+  hide('reviewNote', !warnings.length);
+}
 function select(i) {
-  index=i;resetCompare();
+  index=i;resetCompare(); showReview(displayed, i);
   const result = $('after');
   result.onload=()=>{
     const {naturalWidth: width, naturalHeight: height} = result;
@@ -360,18 +396,19 @@ $('zoom').onclick=()=>{const was=$('viewer').classList.contains('zoom');resetCom
 $('full').onclick=async()=>{try{if($('viewer').requestFullscreen)await $('viewer').requestFullscreen();else $('viewer').classList.add('expanded');}catch(e){fail(e);}};
 $('viewer').onclick=()=>{$('viewer').classList.remove('expanded');};
 $('share').onclick=async()=>{try{await navigator.share({files:[new File([displayed.outputs[index]],'qwen-edit.png',{type:'image/png'})]});}catch(e){if(e.name!=='AbortError')fail(e);}};
-function loadOptions(job){const o=job.options;$('prompt').value=o.prompt;$('prompt').oninput();$('cfg').value=o.true_cfg_scale;$('cfg').oninput();$('negative').value=o.negative_prompt;$('steps').value=o.num_inference_steps;$('count').value=o.num_images;$('seed').value=job.seed??o.seed??'';}
+function loadOptions(job){const o=job.options;$('qualityProfile').value=o.quality_profile||'preview';$('prompt').value=o.prompt;$('prompt').oninput();$('cfg').value=o.true_cfg_scale;$('cfg').oninput();$('negative').value=o.negative_prompt;$('steps').value=o.num_inference_steps;$('count').value=o.num_images;$('seed').value=job.seed??o.seed??'';}
 async function reuse(source,variation=false){
   if(busy)return;const job=displayed;
   files=source?[...job.files]:[await inspect(job.outputs[index])];loadOptions(job);
+  if (!source) $('qualityProfile').value = 'preview';
   if(!variation){$('prompt').value=source?job.options.prompt:'';$('prompt').oninput();}
   else $('seed').value='';
-  renderFiles();if(source)selection.restore(job.options.selection||[]);localStorage.removeItem(idKey);hide('result');reveal('media');
+  renderFiles();if(source)await selection.restore(job.options);localStorage.removeItem(idKey);hide('result');reveal('media');
   if(variation)await submit();else $('prompt').focus();
 }
 $('continue').onclick=()=>reuse(false).catch(fail);$('original').onclick=()=>reuse(true).catch(fail);
 $('variation').onclick=()=>reuse(true,true).catch(fail);
-$('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();selection.restore(displayed.options.selection||[]);$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
+$('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();selection.restore(displayed.options);$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
 $('openHistory').onclick=async()=>{
   $('studioMenu').open = false;
   try {const jobs=(await database('getAll')).sort((a,b)=>b.created-a.created);$('entries').replaceChildren();

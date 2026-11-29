@@ -19,12 +19,10 @@ def polygons(value):
     return value
 
 
-def apply_selection(original, edited, shapes):
-    if not shapes:
-        return edited
+def selection_mask(size, shapes):
     # Antialias the polygons at 2x. Soften the alpha inward to avoid a sharp
     # compositing seam, without changing any pixels beyond the polygon.
-    w,h=edited.size
+    w,h=size
     mask=Image.new("L",(2*w,2*h),0)
     draw=ImageDraw.Draw(mask)
     spans = []
@@ -32,8 +30,14 @@ def apply_selection(original, edited, shapes):
         draw.polygon([(round(x*(2*w-1)),round(y*(2*h-1))) for x,y in shape],fill=255)
         xs, ys = zip(*shape)
         spans.append(min((max(xs)-min(xs))*w, (max(ys)-min(ys))*h))
-    mask = mask.resize(edited.size, Image.Resampling.BOX)
-    radius = min(10, min(spans) * .04)
+    mask = mask.resize(size, Image.Resampling.BOX)
+    return mask, min(10, min(spans) * .04)
+
+
+def apply_selection(original, edited, shapes):
+    if not shapes:
+        return edited
+    mask, radius = selection_mask(edited.size, shapes)
     if radius >= 1:
         inward = mask.filter(ImageFilter.GaussianBlur(radius)).point(
             [max(0, (alpha-128)*255//127) for alpha in range(256)]

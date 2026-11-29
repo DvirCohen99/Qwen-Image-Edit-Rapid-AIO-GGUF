@@ -143,3 +143,73 @@ jobs:
           name: release-browser-edit
           path: benchmark-results/
           retention-days: 7
+
+  garment-poc:
+    needs: [tests, browser]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'studio/garment-edit-poc' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 14
+    concurrency:
+      group: modal-smoke
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - id: gate
+        run: |
+          if [ "$(git log -1 --format=%s)" = "Validate remaining fabric-detail case" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.11"
+      - if: steps.gate.outputs.run == 'true'
+        run: |
+          pip install modal==1.6.4 scikit-image==0.25.2 playwright pillow
+          python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          name: garment-realism-evidence
+          path: benchmark-baselines
+          run-id: 46281391520
+          github-token: ${{ github.token }}
+      - name: Compare the remaining fabric-detail case with its recorded baseline
+        if: steps.gate.outputs.run == 'true'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
+          MODEL_URL: ${{ vars.MODEL_URL }}
+          GGUF_URL: ${{ vars.GGUF_URL }}
+          BASE_REPO: ${{ vars.BASE_REPO }}
+          LOW_VRAM: ${{ vars.LOW_VRAM }}
+          MODAL_GPU: L40S
+          MODAL_CPU: "4"
+          MODAL_MEMORY_MIB: "49152"
+          STUDIO_GARMENT_POC: "1"
+          STUDIO_FULL_BODY_FIXTURE: /tmp/studio-full-body.jpg
+          STUDIO_BASELINE_RESULTS: benchmark-baselines
+          STUDIO_TEST_CASES: fabric
+          STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test -n "$MODAL_AUTH_TOKEN"
+          python scripts/modal_env.py python scripts/check_budget.py
+          curl -fsSL --retry 2 --max-time 40 -A "QwenStudio-PublicDomain-Test/1.0" \
+            https://upload.wikimedia.org/wikipedia/commons/4/40/Frances_Benjamin_Johnston_self-portrait_with_camera.jpg \
+            -o "$STUDIO_FULL_BODY_FIXTURE"
+          printf '%s  %s\n' 306797a2819668e0a51482e383a0782b6df99770 "$STUDIO_FULL_BODY_FIXTURE" | sha1sum --check --status
+          trap 'python scripts/modal_env.py python scripts/check_budget.py || true' EXIT
+          timeout --signal=INT --kill-after=15s 5m python scripts/modal_env.py modal run modal_app.py::verify_garment
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.gate.outputs.run == 'true' && hashFiles('benchmark-results/**') != ''
+        with:
+          name: garment-realism-evidence
+          path: benchmark-results/
+          retention-days: 7

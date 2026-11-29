@@ -44,7 +44,7 @@ def make_remote_edit_fn():
         )
         if resp.status_code != 200:
             raise RuntimeError(f"backend returned {resp.status_code}: {resp.text[:300]}")
-        return [b64_to_pil(s) for s in resp.json()["images"]]
+        return [b64_to_pil(s, output=True) for s in resp.json()["images"]]
 
     return edit_fn
 
@@ -80,4 +80,10 @@ else:
     demo = build_ui(make_local_edit_fn())
 
 if __name__ == "__main__":
-    demo.launch()
+    if MODAL_ENDPOINT_URL:
+        password = os.environ.get("MODAL_AUTH_TOKEN", "").strip()
+        if not password:
+            raise RuntimeError("Remote Space requires a private Studio credential")
+        demo.launch(auth=("user", password))
+    else:
+        demo.launch()

@@ -4,7 +4,7 @@ Deploy with:  modal deploy modal_app.py
 Warm up with: modal run modal_app.py::warmup
 
 Serves (on one https://<workspace>--qwen-image-edit-rapid-web.modal.run URL):
-  /            Gradio web UI
+  /            standalone private Photo Studio PWA
   /v1/edit     JSON API: {prompt, images: [b64 png/jpeg, ...], seed?,
                           negative_prompt?, true_cfg_scale?,
                           num_inference_steps?, num_images?}
@@ -14,7 +14,7 @@ Serves (on one https://<workspace>--qwen-image-edit-rapid-web.modal.run URL):
 Deploy-time environment variables (all optional, baked in at deploy):
   MODAL_GPU        GPU type for inference (default L40S)
   MODEL_URL        which checkpoint to serve (.safetensors AIO or .gguf;
-                   default Phr00t Rapid AIO SFW v23)
+                   default Phr00t Rapid AIO v23)
   BASE_REPO        base diffusers repo (default Qwen/Qwen-Image-Edit-2511)
   LOW_VRAM         enable CPU offload (for smaller GPUs)
   HF_TOKEN         Hugging Face token for downloads (not usually needed)
@@ -23,13 +23,18 @@ Deploy-time environment variables (all optional, baked in at deploy):
 """
 
 import os
-import random
+import time
 
 import modal
 
 APP_NAME = "qwen-image-edit-rapid"
 CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
+GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
+GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
+GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "30")
+if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
+    raise ValueError("Invalid Modal resource configuration")
 
 MAX_SEED = 2**31 - 1
 
@@ -49,16 +54,16 @@ web_secret = modal.Secret.from_dict(
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install(
-        "torch>=2.5.0",
-        "torchvision",
-        "diffusers>=0.36.0",
-        "transformers>=4.55.0",
-        "accelerate>=1.2.0",
-        "gguf>=0.13.0",
-        "safetensors>=0.4.5",
+        "torch==2.15.0",
+        "torchvision==0.29.2",
+        "diffusers==0.43.0",
+        "transformers==5.24.1",
+        "accelerate==1.16.0",
+        "gguf==0.19.0",
+        "safetensors==0.8.0",
         "sentencepiece",
-        "pillow",
-        "huggingface_hub",
+        "pillow==13.0.0",
+        "huggingface_hub==2.5.0",
     )
     .env({"HF_HOME": CACHE_DIR})
     .add_local_python_source("common")
@@ -66,35 +71,65 @@ gpu_image = (
 
 web_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("gradio==5.50.0", "fastapi[standard]", "pillow")
+    .pip_install("fastapi[standard]", "pillow")
+    .env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local")})
+    .add_local_dir("studio_web", remote_path="/studio_web")
     .add_local_python_source("common")
 )
 
 app = modal.App(APP_NAME)
+records = modal.Dict.from_name(APP_NAME + "-studio-jobs-v1", create_if_missing=True)
+
+
+def report(key, stage, **fields):
+    if key:
+        records["progress/" + key] = {"stage": stage, "updated": time.time(), **fields}
+
 
 
 @app.cls(
     image=gpu_image,
     gpu=GPU_TYPE,
-    memory=49152,  # FP8 AIO load peaks well above the default allocation
+    min_containers=0,
+    max_containers=1,  # bound GPU cost and model concurrency
+    cpu=GPU_CPU,
+    memory=GPU_MEMORY,  # host RAM, distinct from GPU VRAM
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
-    timeout=1800,
-    scaledown_window=300,
+    retries=0,
+    startup_timeout=600,
+    timeout=600,
+    scaledown_window=GPU_IDLE,
 )
 class Model:
-    @modal.enter()
+    pipe = None
+
     def load(self):
         from common.inference import load_pipeline
 
+        import logging
+        import time
+        import torch
+
+        start = time.monotonic()
         self.pipe = load_pipeline()
+        self.load_seconds = time.monotonic() - start
+        info = torch.cuda.get_device_properties(0)
+        logging.getLogger(__name__).info(
+            "Model ready: GPU=%s, VRAM=%.2f GiB, load=%.2fs",
+            info.name, info.total_memory / 2**30, self.load_seconds,
+        )
         hf_cache.commit()  # persist freshly downloaded weights right away
 
     @modal.method()
-    def generate(self, payload: dict) -> dict:
+    def generate(self, payload: dict, key: str = "") -> dict:
+        return self._measured(payload, key)
+
+    def _generate(self, payload: dict, key: str = "") -> dict:
         from common.imgcodec import b64_to_pil, pil_to_b64
         from common.inference import run_edit
 
+        report(key, "preparing")
         images = [b64_to_pil(s) for s in payload["images"]]
         seed = int(payload.get("seed") or 0)
         outputs = run_edit(
@@ -106,85 +141,94 @@ class Model:
             true_cfg_scale=float(payload.get("true_cfg_scale") or 1.0),
             num_inference_steps=int(payload.get("num_inference_steps") or 4),
             num_images=int(payload.get("num_images") or 1),
+            progress=(lambda stage, **info: report(key, stage, **info)) if key else None,
         )
-        return {"images": [pil_to_b64(img) for img in outputs], "seed": seed}
+        report(key, "saving")
+        if payload.get("selection"):
+            from common.selection import apply_selection
+            outputs = [apply_selection(images[0], img, payload["selection"]) for img in outputs]
+        return {"images": [pil_to_b64(img) for img in outputs], "sizes": [list(img.size) for img in outputs], "seed": seed}
+
+    @modal.method()
+    def benchmark(self, payload: dict) -> dict:
+        """Private diagnostic method; no public HTTP route."""
+        return self._measured(payload)
+
+    def _measured(self, payload, key=""):
+        import resource
+        import torch
+        import importlib.metadata
+        cold = self.pipe is None
+        if cold:
+            report(key, "loading")
+            self.load()
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        start = time.monotonic()
+        result = self._generate(payload, key)
+        torch.cuda.synchronize()
+        from common.inference import DEFAULT_MODEL_URL, _parse_hf_url
+        properties = torch.cuda.get_device_properties(0)
+        result["metrics"] = {
+            "gpu": properties.name,
+            "vram_gib": properties.total_memory / 2**30,
+            "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+            "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+            "elapsed_seconds": time.monotonic() - start,
+            "load_seconds": self.load_seconds if cold else 0.0,
+            "cold": cold,
+            "cpu_peak_rss_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20,
+            "packages": {name: importlib.metadata.version(name) for name in
+                         ("diffusers", "transformers", "accelerate", "torchvision", "safetensors", "pillow", "gguf", "huggingface-hub")},
+            "model": _parse_hf_url(os.getenv("MODEL_URL") or os.getenv("GGUF_URL") or DEFAULT_MODEL_URL)[2],
+            "base": os.getenv("BASE_REPO") or "Qwen/Qwen-Image-Edit-2511",
+            "torch": str(torch.__version__),
+            "cuda": str(torch.version.cuda),
+            "scheduler": type(self.pipe.scheduler).__name__,
+            "sizes": result.pop("sizes"),
+        }
+        return result
 
 
 def _validated(payload: dict) -> dict:
-    """Normalize an /v1/edit request payload, raising ValueError on bad input."""
-    if not isinstance(payload, dict):
-        raise ValueError("request body must be a JSON object")
-    prompt = (payload.get("prompt") or "").strip()
-    if not prompt:
-        raise ValueError("'prompt' is required")
-    images = payload.get("images") or []
-    if not isinstance(images, list) or not images:
-        raise ValueError("'images' must be a non-empty list of base64 strings")
-    if len(images) > 3:
-        raise ValueError("at most 3 input images are supported")
-    seed = payload.get("seed")
-    if seed is None:
-        seed = random.randint(0, MAX_SEED)
-    return {
-        "prompt": prompt,
-        "images": images,
-        "negative_prompt": payload.get("negative_prompt") or " ",
-        "seed": int(seed),
-        "true_cfg_scale": float(payload.get("true_cfg_scale") or 1.0),
-        "num_inference_steps": min(max(int(payload.get("num_inference_steps") or 4), 1), 50),
-        "num_images": min(max(int(payload.get("num_images") or 1), 1), 4),
-    }
+    from common.validation import validate_payload
+    return validate_payload(payload)
 
 
-@app.function(
-    image=web_image,
-    secrets=[web_secret],
-    timeout=1800,
-    scaledown_window=300,
-)
-@modal.concurrent(max_inputs=50)
+@app.function(image=web_image, max_containers=1, min_containers=0, retries=0, timeout=1500)
+def process_job(payload: dict, key: str):
+    # Cancel and start race on a single durable atomic insert, before GPU allocation.
+    if not records.put("decision/" + key, "run", skip_if_exists=True):
+        # Includes platform re-delivery. Spending again would violate idempotency.
+        return {}
+    records["call/" + key] = modal.current_function_call_id()
+    report(key, "allocating")
+    start = time.monotonic()
+    try:
+        result = Model().generate.remote(payload, key)
+    except Exception as exc:
+        import logging
+        logging.exception("Studio inference failed for %s", key)
+        message = ("אין די זיכרון בכרטיס הגרפי." if "memory" in str(exc).lower()
+                   else "העיבוד בשרת נכשל.")
+        report(key, "failed", error=message)
+        raise
+    report(key, "done", count=len(result["images"]), seconds=round(time.monotonic() - start, 2), metrics=result["metrics"])
+    return result
+
+
+@app.function(image=web_image, min_containers=0, max_containers=1, cpu=0.5,
+              memory=1536, secrets=[web_secret], timeout=1800, scaledown_window=15)
+@modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def web():
-    import fastapi
-    from gradio.routes import mount_gradio_app
+    from common.studio_api import build_api
+    from common.studio_jobs import StudioJobs
 
-    from common.imgcodec import b64_to_pil, pil_to_b64
-    from common.ui import build_ui
-
-    auth_token = os.environ.get("MODAL_AUTH_TOKEN", "")
-    api = fastapi.FastAPI(title="Qwen Image Edit Rapid AIO GGUF")
-
-    @api.get("/health")
-    def health():
-        return {"status": "ok"}
-
-    @api.post("/v1/edit")
-    def edit(payload: dict, request: fastapi.Request):
-        if auth_token:
-            if request.headers.get("authorization", "") != f"Bearer {auth_token}":
-                raise fastapi.HTTPException(status_code=401, detail="invalid token")
-        try:
-            payload = _validated(payload)
-        except (ValueError, TypeError) as e:
-            raise fastapi.HTTPException(status_code=422, detail=str(e))
-        return Model().generate.remote(payload)
-
-    def edit_fn(images, prompt, negative_prompt, seed, true_cfg_scale, num_inference_steps, num_images):
-        payload = {
-            "images": [pil_to_b64(img) for img in images],
-            "prompt": prompt,
-            "negative_prompt": negative_prompt,
-            "seed": seed,
-            "true_cfg_scale": true_cfg_scale,
-            "num_inference_steps": num_inference_steps,
-            "num_images": num_images,
-        }
-        result = Model().generate.remote(_validated(payload))
-        return [b64_to_pil(s) for s in result["images"]]
-
-    demo = build_ui(edit_fn, subtitle="_Running on [Modal](https://modal.com)._")
-    gradio_auth = ("user", auth_token) if auth_token else None
-    return mount_gradio_app(api, demo, path="/", auth=gradio_auth)
+    jobs = StudioJobs(records, lambda payload, key: process_job.spawn(payload, key).object_id,
+                      lambda call_id: modal.FunctionCall.from_id(call_id).get(timeout=0))
+    return build_api(jobs, os.environ.get("MODAL_AUTH_TOKEN", "").strip(), "/studio_web",
+                     release=os.getenv("STUDIO_RELEASE"))
 
 
 @app.local_entrypoint()
@@ -210,3 +254,42 @@ def warmup():
         }
     )
     print(f"warmup OK — got {len(result['images'])} image(s) back")
+
+
+@app.local_entrypoint()
+def benchmark(image_path: str, prompt: str = "Change the lighting to soft natural daylight", steps: int = 4, seed: int = 42, output_dir: str = "benchmark-results"):
+    """Run a controlled, private GPU benchmark with a user-provided test image."""
+    import json
+    from pathlib import Path
+    from PIL import Image
+    from common.imgcodec import normalize_input, pil_to_b64, b64_to_pil
+
+    with Image.open(image_path) as img:
+        image = pil_to_b64(normalize_input(img))
+    payload = _validated({"images": [image], "prompt": prompt, "seed": seed,
+                          "num_inference_steps": steps, "num_images": 1})
+    result = Model().benchmark.remote(payload)
+    folder = Path(output_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{GPU_TYPE.replace(':', '-')}-{steps}steps-{seed}"
+    for i, encoded in enumerate(result["images"]):
+        b64_to_pil(encoded, output=True).save(folder / f"{stem}-{i}.png")
+    metrics = result["metrics"]
+    metrics.update({"steps": steps, "seed": seed, "gpu_config": GPU_TYPE,
+                    "cpu": GPU_CPU, "host_memory_mib": GPU_MEMORY})
+    (folder / f"{stem}.json").write_text(json.dumps(metrics, indent=2))
+    print(json.dumps(metrics, indent=2))
+
+
+@app.local_entrypoint()
+def acceptance():
+    """One real photo through the release HTTP surface. No automatic resubmission on failure."""
+    from scripts.acceptance import run
+    run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])
+
+
+@app.local_entrypoint()
+def verify_studio_browser():
+    """Play the exact mobile editing flow once against an ephemeral release."""
+    from scripts.release_browser import run
+    run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])

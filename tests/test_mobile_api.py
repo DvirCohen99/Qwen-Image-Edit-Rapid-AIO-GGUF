@@ -1,0 +1,118 @@
+import base64
+import concurrent.futures
+import io
+from pathlib import Path
+import time
+import unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from PIL import Image
+from common.imgcodec import pil_to_b64, output_size
+from common.studio_jobs import StudioJobs, JobError
+from common.studio_api import build_api
+
+
+class MemoryRecords(dict):
+    def put(self, key, value, skip_if_exists=False):
+        if skip_if_exists and key in self:
+            return False
+        self[key] = value
+        return True
+
+
+class MobileApiTests(unittest.TestCase):
+    def setUp(self):
+        self.image = pil_to_b64(Image.new("RGB", (96, 64), "red"))
+        self.payload = {"prompt": "change color", "images": [self.image]}
+        self.records = MemoryRecords()
+        self.calls = []
+        def spawn(payload, key):
+            self.calls.append(key)
+            return "call"
+        self.jobs = StudioJobs(self.records, spawn, lambda _: {"images": [self.image], "seed": 0})
+        self.web = TestClient(build_api(self.jobs, "test-password", Path(__file__).resolve().parents[1] / "studio_web", secure=False))
+        self.key = "a" * 32
+        self.path = "/v1/jobs/" + self.key
+
+    def login(self):
+        self.assertEqual(self.web.post("/session", json={"password": "test-password"}).status_code, 204)
+
+    def test_protected_all_routes_and_logout(self):
+        for path, method in [(self.path,"get"),(self.path,"post"),(self.path,"delete"),(self.path+"/output/0","get"),("/v1/edit","post")]:
+            self.assertEqual(getattr(self.web,method)(path).status_code,401)
+        self.assertEqual(self.web.post("/session",json={"password":"no"}).status_code,401)
+        self.login()
+        self.assertEqual(self.web.get("/session").status_code,200)
+        self.assertEqual(self.web.post(self.path,json=self.payload,headers={"Sec-Fetch-Site":"cross-site"}).status_code,403)
+        self.web.delete("/session")
+        self.assertEqual(self.web.get("/session").status_code,401)
+        self.assertFalse(self.calls)
+
+    def test_malformed_before_gpu(self):
+        self.login()
+        for data in ({"images":[self.image],"prompt":"undress her"}, {"images":["invalid"]}, {"images":["eA=="], "prompt":"a"}, {"images":[pil_to_b64(Image.new("RGB",(1,80)))],"prompt":"a"}):
+            self.assertEqual(self.web.post(self.path,json=data).status_code,422)
+        self.assertFalse(self.calls)
+
+    def test_race_conflict_and_restore(self):
+        with concurrent.futures.ThreadPoolExecutor(4) as executor:
+            states=list(executor.map(lambda _:self.jobs.submit(self.key,self.payload),range(4)))
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(len({s["seed"] for s in states}),1)
+        with self.assertRaises(JobError) as exc:
+            self.jobs.submit(self.key,{**self.payload,"prompt":"other"})
+        self.assertEqual(exc.exception.code,409)
+        self.login()
+        self.records["progress/"+self.key]={"stage":"done","count":1}
+        recovered=StudioJobs(self.records, None, self.jobs.result)
+        self.assertEqual(recovered.status(self.key)["stage"],"done")
+        for _ in range(2):
+            self.assertEqual(self.web.get(self.path+"/output/0").content,base64.b64decode(self.image))
+        self.assertEqual(len(self.calls),1)
+
+    def test_queue_cancel_timeout_and_ttl(self):
+        for i in range(4): self.jobs.submit(str(i)*32,self.payload)
+        with self.assertRaises(JobError) as exc: self.jobs.submit("5"*32,self.payload)
+        self.assertEqual(exc.exception.code,429)
+        self.assertEqual(self.jobs.cancel("0"*32)["stage"],"cancelled")
+        self.jobs.submit("5"*32,self.payload)
+        self.records["decision/"+"5"*32]="run"
+        with self.assertRaises(JobError): self.jobs.cancel("5"*32)
+        now=time.time()
+        with patch("common.studio_jobs.time.time",return_value=now+2000):
+            self.assertEqual(self.jobs.status("5"*32)["stage"],"failed")
+        with patch("common.studio_jobs.time.time",return_value=now+8*86400):
+            with self.assertRaises(JobError): self.jobs.status("5"*32)
+
+    def test_reference_admission_and_result_publication(self):
+        self.login()
+        payload = {**self.payload, "images": [self.image, self.image]}
+        response = self.web.post(self.path, json=payload)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["inputs"], 2)
+        self.assertEqual(self.web.post(self.path,json=payload).json()["id"], self.key)
+        self.assertEqual(len(self.calls), 1)
+        self.records["progress/"+self.key] = {"stage":"done","count":1}
+        del self.records["call/"+self.key]
+        self.assertEqual(self.web.get(self.path+"/output/0").status_code,425)
+        self.records["call/"+self.key] = "call"
+        self.assertEqual(self.web.get(self.path+"/output/0").status_code,200)
+
+    def test_primary_dimensions(self):
+        self.assertEqual(output_size((600,400)),(1248,832))
+        self.assertEqual(output_size((400,600)),(832,1248))
+        with self.assertRaises(ValueError): output_size((1000,10))
+
+
+class SelectionTests(unittest.TestCase):
+    def test_empty_invalid_and_exact_exterior(self):
+        from common.selection import polygons, apply_selection
+        image=Image.new("RGB",(40,30),"red")
+        changed=Image.new("RGB",(40,30),"blue")
+        self.assertIs(apply_selection(image,changed,[]),changed)
+        for invalid in ([[[0,0],[1,1]]], [[[0,0],[2,1],[0,1]]]):
+            with self.assertRaises(ValueError): polygons(invalid)
+        shape=[[[.25,.25],[.75,.25],[.75,.75],[.25,.75]]]
+        result=apply_selection(image,changed,polygons(shape))
+        self.assertEqual(result.getpixel((20,15)),(0,0,255))
+        self.assertEqual(result.getpixel((2,2)),(255,0,0))

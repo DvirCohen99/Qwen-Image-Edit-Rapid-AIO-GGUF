@@ -1,0 +1,137 @@
+name: CPU regression tests
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "pillow>=10,<13" "gradio==5.50.0"
+      - run: python -m compileall -q app.py modal_app.py common scripts tests
+      - run: python -m unittest discover -s tests -v
+
+  allowance:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'hardening/stability-phase-1'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install modal==1.6.4
+      - name: Read current workspace billing (no compute)
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          python - <<'PYTHON'
+          import os, modal
+          for key in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
+              os.environ[key] = os.environ[key].strip()
+          bill = modal.Workspace.from_context().billing.summary()
+          print(f"Current cycle: metered USD {bill.metered_cost}, billed USD {bill.billed_cost}")
+          PYTHON
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install fastapi uvicorn pillow playwright
+      - run: python -m playwright install --with-deps ${{ matrix.engine }}
+      - name: Exercise mobile studio in browser
+        env:
+          BROWSER_ENGINE: ${{ matrix.engine }}
+        run: |
+          PYTHONPATH=.:tests python -m uvicorn mobile_fixture:app --port 8765 > fixture.log 2>&1 &
+          trap 'kill $!' EXIT
+          for i in {1..30}; do curl -fsS http://127.0.0.1:8765/health && break; sleep 1; done
+          python tests/browser_acceptance.py
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install playwright fastapi uvicorn pillow
+      - name: Prepare emulator and official Android browser
+        run: |
+          sudo chmod 666 /dev/kvm
+          curl -fLsS --retry 2 https://github.com/brave/brave-browser/releases/latest/download/BraveMonox64.apk -o /tmp/brave-x64.apk
+      - name: Android Chrome and Brave
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis_playstore
+          arch: x86_64
+          disable-animations: true
+          script: |
+            PYTHONPATH=.:tests python -m uvicorn mobile_fixture:app --port 8765 > fixture.log 2>&1 &
+            bash scripts/android_test.sh
+
+  one-browser-edit:
+    needs: [tests, browser, android, allowance]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'hardening/stability-phase-1' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    concurrency:
+      group: modal-smoke
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Detect the explicitly authorized single-render commit
+        id: gate
+        run: |
+          if [ "$(git log -1 --format=%s)" = "Finalize mobile install and verify one browser edit [authorized single render]" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.11"
+      - if: steps.gate.outputs.run == 'true'
+        run: |
+          pip install modal==1.6.4 scikit-image==0.25.2 playwright pillow
+          python -m playwright install --with-deps chromium
+      - name: Verify one edit using the same front end as production
+        if: steps.gate.outputs.run == 'true'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
+          MODEL_URL: ${{ vars.MODEL_URL }}
+          GGUF_URL: ${{ vars.GGUF_URL }}
+          BASE_REPO: ${{ vars.BASE_REPO }}
+          LOW_VRAM: ${{ vars.LOW_VRAM }}
+          MODAL_GPU: ${{ vars.MODAL_GPU }}
+          MODAL_MEMORY_MIB: ${{ vars.MODAL_MEMORY_MIB }}
+          MODAL_CPU: ${{ vars.MODAL_CPU }}
+          MODAL_GPU_IDLE_SECONDS: ${{ vars.MODAL_GPU_IDLE_SECONDS }}
+          STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test -n "$MODAL_AUTH_TOKEN"
+          test "${MODAL_GPU:-L40S}" = L40S
+          python scripts/modal_env.py python scripts/check_budget.py
+          timeout --signal=INT --kill-after=20s 10m python scripts/modal_env.py modal run modal_app.py::verify_studio_browser
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.gate.outputs.run == 'true' && hashFiles('benchmark-results/*.png') != ''
+        with:
+          name: release-browser-edit
+          path: benchmark-results/
+          retention-days: 7

@@ -2,6 +2,11 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      deploy_space:
+        description: Also deploy the legacy Hugging Face Space
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -13,16 +18,22 @@ jobs:
   deploy-modal:
     name: Deploy backend to Modal
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
       MODAL_GPU: ${{ vars.MODAL_GPU }}
+      MODAL_CPU: ${{ vars.MODAL_CPU }}
+      MODAL_MEMORY_MIB: ${{ vars.MODAL_MEMORY_MIB }}
+      MODAL_GPU_IDLE_SECONDS: ${{ vars.MODAL_GPU_IDLE_SECONDS }}
       MODEL_URL: ${{ vars.MODEL_URL }}
       GGUF_URL: ${{ vars.GGUF_URL }}
       BASE_REPO: ${{ vars.BASE_REPO }}
       LOW_VRAM: ${{ vars.LOW_VRAM }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
     outputs:
       endpoint_url: ${{ steps.deploy.outputs.endpoint_url }}
     steps:
@@ -30,8 +41,8 @@ jobs:
         id: creds
         run: |
           if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::MODAL_TOKEN_ID / MODAL_TOKEN_SECRET secrets are not set - skipping Modal deploy. Add them in Settings -> Secrets and variables -> Actions."
+            echo "::error::Missing Modal deployment credentials"
+            exit 1
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
@@ -46,33 +57,51 @@ jobs:
 
       - name: Install Modal CLI
         if: steps.creds.outputs.configured == 'true'
-        run: pip install modal pillow
+        run: pip install modal==1.6.4 pillow
 
       - name: Deploy to Modal
         if: steps.creds.outputs.configured == 'true'
         id: deploy
         run: |
           set -o pipefail
-          modal deploy modal_app.py 2>&1 | tee deploy.log
+          test -n "$MODAL_AUTH_TOKEN" || { echo "::error::MODAL_AUTH_TOKEN is required for quota protection"; exit 1; }
+          python scripts/modal_env.py modal deploy modal_app.py 2>&1 | tee deploy.log
           URL=$(grep -oE 'https://[A-Za-z0-9.-]+\.modal\.run' deploy.log | head -n1)
           if [ -z "$URL" ]; then
             echo "::error::Could not find the endpoint URL in modal deploy output"
             exit 1
           fi
+          curl --fail --silent --show-error --retry 4 "$URL/health" | python -c 'import json,os,sys; assert json.load(sys.stdin)["release"]==os.environ["GITHUB_SHA"]'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/session")" = 401
           echo "endpoint_url=$URL" >> "$GITHUB_OUTPUT"
           echo "### Modal backend deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Warm up model (first run downloads ~35 GB of weights)
-        if: steps.creds.outputs.configured == 'true'
-        run: modal run modal_app.py::warmup
-        timeout-minutes: 60
+      - name: Record verified deployment on the commit
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          DEPLOYED_URL: ${{ steps.deploy.outputs.endpoint_url }}
+          DEPLOY_JOB_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const ok = process.env.DEPLOY_JOB_STATUS === 'success' && !!process.env.DEPLOYED_URL;
+            await github.rest.repos.createCommitStatus({
+              ...context.repo,
+              sha: context.sha,
+              context: 'Modal Studio deployment',
+              state: ok ? 'success' : 'failure',
+              target_url: ok ? process.env.DEPLOYED_URL : `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              description: ok ? 'Live release and authorization verified' : 'Deploy or live verification failed'
+            });
 
   deploy-space:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_space
     name: Deploy standalone ZeroGPU Space to Hugging Face
     runs-on: ubuntu-latest
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_READ_TOKEN: ${{ secrets.HF_READ_TOKEN }}
       HF_SPACE_ID: ${{ vars.HF_SPACE_ID }}
       SPACE_MODE: ${{ vars.SPACE_MODE || 'local' }}
       MODEL_URL: ${{ vars.MODEL_URL }}
@@ -106,6 +135,7 @@ jobs:
       - name: Deploy Space
         if: steps.creds.outputs.configured == 'true'
         run: |
+          set -o pipefail
           python scripts/deploy_space.py | tee space.log
           SPACE_URL=$(grep -oE 'https://huggingface.co/spaces/[^ ]+' space.log | head -n1)
           if [ -n "$SPACE_URL" ]; then

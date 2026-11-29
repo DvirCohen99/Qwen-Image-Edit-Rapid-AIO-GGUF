@@ -19,6 +19,11 @@ Configuration via environment variables:
 
 import os
 import re
+import gc
+import logging
+import time
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MODEL_URL = (
     "https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO"
@@ -26,9 +31,12 @@ DEFAULT_MODEL_URL = (
 )
 DEFAULT_BASE_REPO = "Qwen/Qwen-Image-Edit-2511"
 
+BASE_REVISION = "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
+AIO_REVISION = "691024f438640508f8aa86414863fc15edfb8a84"
+
 MAX_IMAGES_IN = 3
 MAX_IMAGES_OUT = 4
-MAX_STEPS = 50
+MAX_STEPS = 28
 
 
 _AIO_PREFIX = "model.diffusion_model."
@@ -49,7 +57,7 @@ def _load_transformer(model_url: str, base_repo: str):
     import torch
     from diffusers import QwenImageTransformer2DModel
 
-    if model_url.endswith(".gguf"):
+    if _parse_hf_url(model_url)[2].lower().endswith(".gguf"):
         from diffusers import GGUFQuantizationConfig
 
         return QwenImageTransformer2DModel.from_single_file(
@@ -70,9 +78,12 @@ def _load_transformer(model_url: str, base_repo: str):
     from safetensors import safe_open
 
     repo_id, revision, filename = _parse_hf_url(model_url)
+    if repo_id == "Phr00t/Qwen-Image-Edit-Rapid-AIO" and revision == "main" and filename == _parse_hf_url(DEFAULT_MODEL_URL)[2]:
+        revision = AIO_REVISION
     path = hf_hub_download(repo_id, filename, revision=revision)
 
-    config = QwenImageTransformer2DModel.load_config(base_repo, subfolder="transformer")
+    config = QwenImageTransformer2DModel.load_config(base_repo, subfolder="transformer",
+                                                     revision=BASE_REVISION if base_repo == DEFAULT_BASE_REPO else None)
     with init_empty_weights(include_buffers=False):
         transformer = QwenImageTransformer2DModel.from_config(config)
 
@@ -136,13 +147,14 @@ def load_pipeline(device: str = "cuda"):
         or os.environ.get("GGUF_URL")
         or DEFAULT_MODEL_URL
     )
-    base_repo = os.environ.get("BASE_REPO", DEFAULT_BASE_REPO)
+    base_repo = os.environ.get("BASE_REPO") or DEFAULT_BASE_REPO
 
     transformer = _load_transformer(model_url, base_repo)
     pipe = QwenImageEditPlusPipeline.from_pretrained(
-        base_repo, transformer=transformer, torch_dtype=torch.bfloat16
+        base_repo, transformer=transformer, torch_dtype=torch.bfloat16,
+        revision=BASE_REVISION if base_repo == DEFAULT_BASE_REPO else None
     )
-    if os.environ.get("LOW_VRAM"):
+    if os.environ.get("LOW_VRAM", "").strip().lower() in {"1", "true", "yes", "on"}:
         pipe.enable_model_cpu_offload()
     else:
         pipe.to(device)
@@ -159,22 +171,58 @@ def run_edit(
     true_cfg_scale: float = 1.0,
     num_inference_steps: int = 4,
     num_images: int = 1,
+    progress=None,
 ):
     import torch
 
-    from common.imgcodec import limit_size
+    from common.imgcodec import normalize_input, output_size
 
-    images = [limit_size(img.convert("RGB")) for img in images[:MAX_IMAGES_IN]]
+    images = [normalize_input(img) for img in images[:MAX_IMAGES_IN]]
     num_inference_steps = max(1, min(int(num_inference_steps), MAX_STEPS))
     num_images = max(1, min(int(num_images), MAX_IMAGES_OUT))
 
-    result = pipe(
-        image=images,
-        prompt=prompt,
-        negative_prompt=negative_prompt or " ",
-        num_inference_steps=num_inference_steps,
-        true_cfg_scale=float(true_cfg_scale),
-        num_images_per_prompt=num_images,
-        generator=torch.Generator(device="cpu").manual_seed(int(seed)),
-    )
-    return result.images
+    # One output per forward pass bounds peak VRAM. Keep the requested
+    # settings and seed; never silently reduce resolution or step count.
+    generator = torch.Generator(device="cpu").manual_seed(int(seed))
+    outputs = []
+    started = time.monotonic()
+    try:
+        with torch.inference_mode():
+            width, height = output_size(images[0].size)
+            for index in range(num_images):
+                def step_end(pipeline, step, timestep, tensors):
+                    complete = index * num_inference_steps + step + 1
+                    if progress:
+                        progress("decoding" if step + 1 == num_inference_steps else "editing",
+                                 completed=complete, total=num_images * num_inference_steps)
+                    return tensors
+                if progress:
+                    progress("editing", completed=index * num_inference_steps,
+                             total=num_images * num_inference_steps)
+                result = pipe(
+                    image=images,
+                    prompt=prompt,
+                    negative_prompt=(negative_prompt or " ") if true_cfg_scale > 1 else None,
+                    width=width, height=height,
+                    callback_on_step_end=step_end if progress else None,
+                    num_inference_steps=num_inference_steps,
+                    true_cfg_scale=float(true_cfg_scale),
+                    num_images_per_prompt=1,
+                    generator=generator,
+                )
+                outputs.extend(result.images)
+    except torch.cuda.OutOfMemoryError:
+        log.warning("CUDA OOM: steps=%d outputs=%d", num_inference_steps, num_images)
+    else:
+        log.info("Edit complete: %.2fs, steps=%d, outputs=%d, sizes=%s",
+                 time.monotonic() - started, num_inference_steps, len(outputs),
+                 [img.size for img in outputs])
+        return outputs
+
+    # Leave the exception scope before clearing memory so traceback references
+    # do not keep GPU allocations alive. Do not retry on a possibly dirty pipe.
+    outputs.clear()
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    raise RuntimeError("GPU memory exhausted; retry with one output image.")

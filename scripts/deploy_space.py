@@ -41,6 +41,8 @@ def main() -> None:
     mode = os.environ.get("SPACE_MODE", "local").strip().lower()
     if mode not in ("local", "remote"):
         sys.exit(f"unknown SPACE_MODE {mode!r}")
+    if mode == "remote" and not os.environ.get("MODAL_ENDPOINT_URL", "").strip():
+        sys.exit("Remote mode requires MODAL_ENDPOINT_URL")
     api = HfApi(token=token)
 
     space_id = os.environ.get("HF_SPACE_ID", "").strip()
@@ -96,11 +98,20 @@ def main() -> None:
         for key in ("MODEL_URL", "GGUF_URL", "BASE_REPO"):
             if os.environ.get(key):
                 api.add_space_variable(space_id, key, os.environ[key])
-        # Authenticated HF downloads (faster, higher rate limits)
-        api.add_space_secret(space_id, "HF_TOKEN", token)
+        # Never deploy the write-capable CI credential to the runtime.
+        read_token = os.environ.get("HF_READ_TOKEN", "").strip()
+        if read_token:
+            api.add_space_secret(space_id, "HF_TOKEN", read_token)
+        else:
+            try:
+                api.delete_space_secret(space_id, "HF_TOKEN")
+            except Exception as exc:
+                if getattr(getattr(exc, "response", None), "status_code", None) != 404:
+                    raise
         api.request_space_hardware(space_id, ZERO_GPU_HARDWARE)
         print(f"Requested hardware: {ZERO_GPU_HARDWARE}")
     else:
+        api.request_space_hardware(space_id, "cpu-basic")
         endpoint_url = os.environ.get("MODAL_ENDPOINT_URL", "").strip()
         if endpoint_url:
             api.add_space_variable(space_id, "MODAL_ENDPOINT_URL", endpoint_url)
@@ -111,6 +122,12 @@ def main() -> None:
         if auth_token:
             api.add_space_secret(space_id, "MODAL_AUTH_TOKEN", auth_token)
             print("Set Space secret MODAL_AUTH_TOKEN")
+        else:
+            try:
+                api.delete_space_secret(space_id, "MODAL_AUTH_TOKEN")
+            except Exception as exc:
+                if getattr(getattr(exc, "response", None), "status_code", None) != 404:
+                    raise
 
     try:
         api.restart_space(space_id)

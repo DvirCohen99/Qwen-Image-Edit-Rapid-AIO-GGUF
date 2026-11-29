@@ -1,4 +1,5 @@
 """Verify the deployed public UI and protected routes without submitting an edit."""
+from decimal import Decimal
 import http.cookiejar
 import json
 import os
@@ -27,11 +28,17 @@ def verify(base):
     assert b'id="pairLink"' in home and b'id="processingDetails"' in home
     assert b"backdrop-filter:" in request("/studio.css")[1]
     assert request("/session")[0] == 401
+    assert request("/v1/budget")[0] == 401
     assert request("/session", {"password": "Dv"})[0] == 401
     assert request("/session", {"password": os.environ["MODAL_AUTH_TOKEN"].strip()})[0] == 204
     assert request("/session")[0] == 200
     assert request("/v1/jobs/" + "0" * 32)[0] == 404
-    print("Live glass UI, authorization, and job status verified without GPU usage.")
+    status, body = request("/v1/budget")
+    assert status == 200, f"Budget endpoint returned {status}"
+    data = json.loads(body)
+    assert Decimal(0) <= Decimal(data["remaining_usd"]) <= Decimal(data["limit_usd"])
+    assert data["cycle"] and data["updated_at"]
+    print("Live UI, authorized monthly budget and job status verified without GPU usage.")
 
 
 if __name__ == "__main__":

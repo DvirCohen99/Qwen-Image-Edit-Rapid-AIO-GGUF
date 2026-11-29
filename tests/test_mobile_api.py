@@ -166,3 +166,33 @@ class DeviceLoginTests(unittest.TestCase):
         fresh = TestClient(app, base_url="https://studio.test")
         self.assertEqual(fresh.get("/session", headers={"authorization": "Bearer Dv"}).status_code, 401)
         self.assertEqual(fresh.post("/session", json={"password": "original-password"}).status_code, 204)
+
+
+class BudgetTests(unittest.TestCase):
+    def test_usage_and_month_boundary(self):
+        from common.budget import read_snapshot, update_snapshot
+        from datetime import datetime, timedelta, timezone
+        from decimal import Decimal
+        from types import SimpleNamespace
+
+        now = datetime(2026,11,30,23,52,tzinfo=timezone.utc)
+        records = {}
+        self.assertIsNone(read_snapshot(records, now))
+        update_snapshot(records, lambda cycle: SimpleNamespace(metered_cost=Decimal("2.161")), now)
+        self.assertEqual(read_snapshot(records, now)["remaining_usd"], "27.83")
+        self.assertEqual(read_snapshot(records, now)["used_usd"], "2.17")
+        self.assertIsNone(read_snapshot(records, now + timedelta(minutes=9)))
+        update_snapshot(records, lambda cycle: SimpleNamespace(metered_cost=Decimal("31.02")), now)
+        self.assertEqual(read_snapshot(records, now)["remaining_usd"], "0.00")
+
+    def test_budget_requires_login(self):
+        calls = []
+        def read():
+            calls.append("billing")
+            return {"remaining_usd": "27.84"}
+        with TestClient(build_api(None, "original-password", ".", read_budget=read)) as client:
+            self.assertEqual(client.get("/v1/budget").status_code, 401)
+            self.assertFalse(calls)
+            response = client.get("/v1/budget", headers={"Authorization": "Bearer original-password"})
+            self.assertEqual(response.json()["remaining_usd"], "27.84")
+            self.assertEqual(calls, ["billing"])

@@ -222,6 +222,7 @@ def process_job(payload: dict, key: str):
 @modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def web():
+    from common.budget import read_snapshot
     from common.studio_api import build_api
     from common.studio_jobs import StudioJobs
 
@@ -231,7 +232,8 @@ def web():
     device_digest = "137f8bee9cf5a1129688a30527a733c37bb455277672eaaeb489e2e20fe07b25"
     return build_api(jobs, os.environ.get("MODAL_AUTH_TOKEN", "").strip(), "/studio_web",
                      release=os.getenv("STUDIO_RELEASE"),
-                     device_digest=device_digest)
+                     device_digest=device_digest,
+                     read_budget=lambda: read_snapshot(records))
 
 
 @app.local_entrypoint()

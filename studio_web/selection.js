@@ -7,6 +7,7 @@ const targets = {
   garment: {name: 'בגד', label: 'הבגד', classes: [4], selected: 'הבגד המסומן יוחלף. בדוק שהסימון מכסה את הפריט הרצוי.'},
   background: {name: 'רקע', label: 'הרקע', classes: [0], selected: 'הרקע המסומן יוחלף. בדוק את קווי המתאר.'},
   skin: {name: 'עור', label: 'העור', classes: [2, 3], selected: 'העור הגלוי מסומן. העריכה תשמר פרטים מהצילום המקורי.'},
+  portrait: {name: 'עור הפנים', label: 'הפנים', classes: [3], selected: 'עור הפנים מסומן. המודל יתמקד במרקם טבעי ובתאורה של הצילום.'},
 };
 const targetType = () => targets[byId('smartTarget').value];
 const notify = () => byId('stage').dispatchEvent(new Event('selectionchange'));

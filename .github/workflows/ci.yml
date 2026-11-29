@@ -17,7 +17,7 @@ jobs:
       - run: python -m unittest discover -s tests -v
 
   skin-runtime:
-    if: github.event_name == 'pull_request' && github.head_ref == 'studio/skin-all-edits'
+    if: github.event_name == 'pull_request' && (github.head_ref == 'studio/skin-all-edits' || github.head_ref == 'studio/portrait-texture')
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -217,7 +217,7 @@ jobs:
 
   garment-poc:
     needs: [tests, browser]
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'studio/garment-edit-poc' && github.run_attempt == 1
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'studio/garment-edit-poc' || github.head_ref == 'studio/portrait-texture') && github.run_attempt == 1
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -232,7 +232,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Validate remaining fabric-detail case" ]; then
+          title="$(git log -1 --format=%s)"
+          if [ "$title" = "Validate remaining fabric-detail case" ] ||
+             [ "$title" = "Evaluate natural portrait conditioning on one photograph" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-python@v5
@@ -250,7 +252,7 @@ jobs:
           path: benchmark-baselines
           run-id: 46281391520
           github-token: ${{ github.token }}
-      - name: Compare the remaining fabric-detail case with its recorded baseline
+      - name: Compare one edit with its recorded baseline
         if: steps.gate.outputs.run == 'true'
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
@@ -267,20 +269,23 @@ jobs:
           STUDIO_GARMENT_POC: "1"
           STUDIO_FULL_BODY_FIXTURE: /tmp/studio-full-body.jpg
           STUDIO_BASELINE_RESULTS: benchmark-baselines
-          STUDIO_TEST_CASES: fabric
+          STUDIO_TEST_CASES: ${{ github.head_ref == 'studio/portrait-texture' && 'low-light' || 'fabric' }}
+          STUDIO_PORTRAIT_POC: ${{ github.head_ref == 'studio/portrait-texture' && '1' || '0' }}
           STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           test -n "$MODAL_AUTH_TOKEN"
           python scripts/modal_env.py python scripts/check_budget.py
-          curl -fsSL --retry 2 --max-time 40 -A "QwenStudio-PublicDomain-Test/1.0" \
-            https://upload.wikimedia.org/wikipedia/commons/4/40/Frances_Benjamin_Johnston_self-portrait_with_camera.jpg \
-            -o "$STUDIO_FULL_BODY_FIXTURE"
-          printf '%s  %s\n' 306797a2819668e0a51482e383a0782b6df99770 "$STUDIO_FULL_BODY_FIXTURE" | sha1sum --check --status
+          if [ "$STUDIO_PORTRAIT_POC" != 1 ]; then
+            curl -fsSL --retry 2 --max-time 40 -A "QwenStudio-PublicDomain-Test/1.0" \
+              https://upload.wikimedia.org/wikipedia/commons/4/40/Frances_Benjamin_Johnston_self-portrait_with_camera.jpg \
+              -o "$STUDIO_FULL_BODY_FIXTURE"
+            printf '%s  %s\n' 306797a2819668e0a51482e383a0782b6df99770 "$STUDIO_FULL_BODY_FIXTURE" | sha1sum --check --status
+          fi
           trap 'python scripts/modal_env.py python scripts/check_budget.py || true' EXIT
           timeout --signal=INT --kill-after=15s 5m python scripts/modal_env.py modal run modal_app.py::verify_garment
       - uses: actions/upload-artifact@v4
         if: always() && steps.gate.outputs.run == 'true' && hashFiles('benchmark-results/**') != ''
         with:
-          name: garment-realism-evidence
+          name: ${{ github.head_ref == 'studio/portrait-texture' && 'portrait-texture-evidence' || 'garment-realism-evidence' }}
           path: benchmark-results/
           retention-days: 7

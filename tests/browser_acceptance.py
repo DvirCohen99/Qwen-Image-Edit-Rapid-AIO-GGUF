@@ -97,6 +97,13 @@ def run():
         box = canvas.bounding_box()
         canvas.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
         expect(page.locator("#garmentStatus")).to_contain_text("העור הגלוי מסומן")
+        page.locator("#resetShape").click()
+        page.locator("#smartTarget").select_option("portrait")
+        page.locator("#garment").click()
+        expect(page.locator("#garmentStatus")).to_contain_text("הקש על הפנים")
+        box = canvas.bounding_box()
+        canvas.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
+        expect(page.locator("#garmentStatus")).to_contain_text("עור הפנים מסומן")
         posts = []
         page.on("request", lambda request: posts.append(request.post_data_json)
                 if request.method == "POST" and "/v1/jobs/" in request.url else None)
@@ -119,11 +126,11 @@ def run():
         expect(page.locator("#network")).to_contain_text("אין חיבור")
         ctx.set_offline(False)
         expect(page.locator("#result")).to_be_visible(timeout=25000)
-        assert len(posts) == 1 and posts[0]["mask_target"] == "skin"
+        assert len(posts) == 1 and posts[0]["mask_target"] == "portrait"
         assert posts[0]["quality_profile"] == "precision"
         with Image.open(io.BytesIO(base64.b64decode(posts[0]["garment_mask"]))) as encoded:
             mask = encoded.convert("L")
-            assert [mask.getpixel((x, 128)) for x in (50, 80, 128, 175, 205)] == [255, 0, 255, 0, 255]
+            assert [mask.getpixel((x, 128)) for x in (50, 80, 128, 175, 205)] == [0, 0, 255, 0, 0]
         expect(page.locator("#preview")).to_be_visible()
         expect(page.locator("#meta bdi")).to_have_text("96×64")
         page.locator("#processingDetails summary").click()

@@ -276,7 +276,7 @@ function options() {
     $('area').open = true;
     throw new Error('למצב האיכות שנבחר יש לזהות בגד או לסמן אזור.');
   }
-  const quality_profile = selected.mask_target === 'skin' ? 'precision'
+  const quality_profile = ['skin', 'portrait'].includes(selected.mask_target) ? 'precision'
     : selected.garment_mask && configured === 'preview' ? 'realism' : configured;
   return {...selected, quality_profile, prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
 }

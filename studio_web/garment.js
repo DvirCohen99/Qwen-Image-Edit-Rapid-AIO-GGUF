@@ -45,7 +45,8 @@ export function selectGarment({labels, pixels}, x, y, target) {
     return encodeMask(labels.map(label => label === 0 ? 1 : 0));
   }
   if (target === 'skin') return isSkin(labels[start]) ? skinRaster(labels) : null;
-  if (labels[start] !== clothes) return null;
+  const pickedClass = target === 'portrait' ? 3 : clothes;
+  if (labels[start] !== pickedClass) return null;
 
   const selected = new Uint8Array(labels.length);
   const queue = new Uint32Array(labels.length);
@@ -53,7 +54,7 @@ export function selectGarment({labels, pixels}, x, y, target) {
   selected[start] = 1;
   let end = 1;
   function add(index) {
-    if (labels[index] !== clothes || selected[index]) return;
+    if (labels[index] !== pickedClass || selected[index]) return;
     queue[end++] = index;
     selected[index] = 1;
   }
@@ -65,6 +66,7 @@ export function selectGarment({labels, pixels}, x, y, target) {
     if (pixel < labels.length - side) add(pixel + side);
   }
   if (end < 24 || end > labels.length * .9) return null;
+  if (target === 'portrait') return encodeMask(selected, 1);
   // Recover a narrow fringe only when it closely matches adjacent garment fibers.
   // Never expand into protected skin, hair, or another connected component.
   let first = 0;

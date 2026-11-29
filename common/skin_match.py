@@ -22,15 +22,26 @@ def _segmenter():
     ))
 
 
-def visible_skin(image):
+def visible_skin(image, *, face_only=False):
     import mediapipe as mp
 
     raster = image.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
     result = _segmenter().segment(mp.Image(image_format=mp.ImageFormat.SRGB,
                                           data=np.asarray(raster)))
     labels = result.category_mask.numpy_view().reshape(raster.height, raster.width)
-    mask = ((labels == 2) | (labels == 3)).astype(np.uint8) * 255
+    skin = (labels == 3) if face_only else ((labels == 2) | (labels == 3))
+    mask = skin.astype(np.uint8) * 255
     return Image.fromarray(mask).resize(image.size, Image.Resampling.NEAREST)
+
+
+def limit_portrait_selection(requested, detected):
+    """Intersect the client selection with facial skin verified on the source."""
+    size = (256, 256)
+    face = detected.resize(size, Image.Resampling.NEAREST)
+    accepted = ImageChops.multiply(requested, face)
+    if accepted.histogram()[255] < 24:
+        raise ValueError("לא זוהה עור פנים בסימון. בחר פנים שנראות בבירור בתמונה.")
+    return accepted
 
 
 def refine_result_skin(payload, result, *, segment=visible_skin):
@@ -38,7 +49,7 @@ def refine_result_skin(payload, result, *, segment=visible_skin):
     original = b64_to_pil(payload["images"][0])
     selected = payload.get("garment_mask")
     target = payload.get("mask_target")
-    smart_mask = garment_mask(selected, kind="skin" if target == "skin" else "garment") if selected else None
+    smart_mask = garment_mask(selected, kind="skin" if target in ("skin", "portrait") else "garment") if selected else None
     if target == "skin" and smart_mask is not None:
         source_skin = smart_mask.resize(original.size, Image.Resampling.NEAREST)
     elif payload.get("skin_mask"):

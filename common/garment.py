@@ -33,8 +33,8 @@ def garment_mask(encoded, *, kind="garment"):
     return mask
 
 
-def prepare_garment(image, mask):
-    """Use source pixels and include context for folds, shadows and occlusion."""
+def prepare_garment(image, mask, *, portrait=False):
+    """Use source pixels and retain context around the selected area."""
     native = mask.resize(image.size, Image.Resampling.NEAREST)
     bounds = native.getbbox()
     if not bounds:
@@ -42,9 +42,10 @@ def prepare_garment(image, mask):
     left, top, right, bottom = bounds
     width, height = image.size
     span = max(right - left, bottom - top)
-    pad = max(16, round(span * .24))
-    crop_width = min(width, max(min(256, width), right - left + 2 * pad))
-    crop_height = min(height, max(min(256, height), bottom - top + 2 * pad))
+    pad = max(16, round(span * (.35 if portrait else .24)))
+    minimum = 128 if portrait else 256
+    crop_width = min(width, max(min(minimum, width), right - left + 2 * pad))
+    crop_height = min(height, max(min(minimum, height), bottom - top + 2 * pad))
     x = max(0, min(width - crop_width, (left + right - crop_width) // 2))
     y = max(0, min(height - crop_height, (top + bottom - crop_height) // 2))
     box = (x, y, x + crop_width, y + crop_height)
@@ -55,8 +56,12 @@ def composite_garment(original, rendered, box, mask, *, target="garment", preser
     """Blend inward while keeping every pixel outside the mask identical."""
     # An outlined area crosses surfaces, so it needs a wider interior transition.
     # A classified garment edge follows a seam and needs a much narrower one.
-    radius = (max(2, min(18, min(mask.size) / 24)) if target == "manual"
-              else max(.65, min(2.5, min(mask.size) / 450)))
+    if target == "portrait":
+        radius = max(1.5, min(5, min(mask.size) / 75))
+    elif target == "manual":
+        radius = max(2, min(18, min(mask.size) / 24))
+    else:
+        radius = max(.65, min(2.5, min(mask.size) / 450))
     feather = mask.filter(ImageFilter.GaussianBlur(radius)).point(
         [max(0, (alpha - 128) * 255 // 127) for alpha in range(256)]
     )

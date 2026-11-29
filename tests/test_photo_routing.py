@@ -119,3 +119,21 @@ class AutomaticPhotoRoutingTest(unittest.TestCase):
             return ImageStat.Stat(ImageChops.difference(mid_band(source_luma), mid_band(luma)),
                                   arms_and_legs).mean[0]
         self.assertLess(tone_distance(detailed), tone_distance(basic))
+
+
+    def test_regular_edit_automatically_uses_the_body_detail_mask(self):
+        from unittest.mock import patch
+
+        from common.skin_match import refine_result_skin
+        from common.garment import restore_skin_texture
+
+        original = Image.new("RGB", (112, 96), (158, 108, 94))
+        rendered = Image.new("RGB", original.size, (178, 128, 114))
+        body = Image.new("L", original.size)
+        ImageDraw.Draw(body).rectangle((14, 15, 97, 79), fill=255)
+        payload = {"images": [pil_to_b64(original)], "prompt": "Adjust the contrast", "quality_profile": "preview"}
+        self.assertIsNone(automatic_scope(payload))
+        result = {"images": [pil_to_b64(rendered)], "metrics": {}}
+        with patch("common.skin_match.restore_skin_texture", wraps=restore_skin_texture) as restore:
+            refine_result_skin(payload, result, segment=lambda _: body, source_masks=lambda _: (body, body))
+        self.assertIsNotNone(restore.call_args.kwargs["body_mask"].getbbox())

@@ -192,10 +192,10 @@ class GarmentTest(unittest.TestCase):
         ImageDraw.Draw(edited).rectangle(skin, fill=(173, 138, 133))
         result_mask = Image.new("L", size)
         ImageDraw.Draw(result_mask).rectangle(skin, fill=255)
-        kinds = iter((source_mask, result_mask))
         result = {"images": [pil_to_b64(edited)], "metrics": {}}
         refine_result_skin({"images": [pil_to_b64(original)], "prompt": "Change the camera framing",
-                            "quality_profile": "preview", "seed": 42}, result, segment=lambda _: next(kinds))
+                            "quality_profile": "preview", "seed": 42}, result, segment=lambda _: result_mask,
+                           source_masks=lambda _: (source_mask, None))
         adjusted = b64_to_pil(result["images"][0], output=True)
         stats = result["metrics"]["skin_texture_pixels"][0]
         self.assertGreater(stats["matched"], 1000)

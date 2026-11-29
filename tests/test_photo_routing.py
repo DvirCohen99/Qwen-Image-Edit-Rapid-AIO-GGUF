@@ -1,9 +1,9 @@
 import unittest
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
-from common.imgcodec import b64_to_pil, pil_to_b64
-from common.photo_routing import automatic_scope, configure_automatic_photo
+from common.imgcodec import b64_to_pil, output_size, pil_to_b64
+from common.photo_routing import automatic_scope, configure_automatic_photo, portrait_in_standard_frame
 
 
 class AutomaticPhotoRoutingTest(unittest.TestCase):
@@ -58,3 +58,17 @@ class AutomaticPhotoRoutingTest(unittest.TestCase):
         for detection in (Image.new("L", (512, 512)), first):
             unchanged = configure_automatic_photo(data, "portrait", segment=lambda *_a, **_k: detection)
             self.assertIs(unchanged, data)
+
+
+    def test_automatic_crop_preserves_the_advertised_output_size_and_exterior(self):
+        for size in [(512, 512), (1680, 1120)]:
+            with self.subTest(size=size):
+                original = Image.new("RGB", size, (57, 62, 70))
+                edited = Image.new("RGB", size, (103, 89, 80))
+                result = portrait_in_standard_frame(original, edited, self.face)
+                self.assertEqual(result.size, output_size(size))
+                unchanged = original.resize(result.size, Image.Resampling.LANCZOS)
+                delta = ImageChops.difference(result, unchanged)
+                self.assertIsNotNone(delta.getbbox())
+                exterior = ImageChops.invert(self.face.resize(result.size, Image.Resampling.NEAREST)).convert("RGB")
+                self.assertIsNone(ImageChops.multiply(delta, exterior).getbbox())

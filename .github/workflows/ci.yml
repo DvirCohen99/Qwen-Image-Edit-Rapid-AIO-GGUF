@@ -56,7 +56,8 @@ jobs:
           assert mask.getpixel((478, 169)) == 0, "The background must remain unselected"
           print("CPU skin segmenter separated skin, clothing and background")
 
-          from common.photo_routing import automatic_scope, configure_automatic_photo
+          from common.photo_routing import automatic_scope, configure_automatic_photo, portrait_in_standard_frame
+          from common.imgcodec import output_size
           lighting = {"images": [pil_to_b64(photo)], "prompt": "Lift shadows across the entire photograph"}
           light_settings = configure_automatic_photo(lighting, automatic_scope(lighting))
           assert light_settings == {**lighting, "automatic_photo_scope": "scene"}
@@ -65,6 +66,19 @@ jobs:
           fixture = Path("prior-portrait")
           source = Image.open(fixture / "low-light-original.png").convert("RGB")
           recorded = Image.open(fixture / "low-light-baseline.png").convert("RGB")
+          face_edit = {"images": [pil_to_b64(source)], "prompt": "Brighten the face."}
+          local_settings = configure_automatic_photo(face_edit, automatic_scope(face_edit))
+          assert local_settings["automatic_photo_scope"] == "portrait"
+          face_mask = b64_to_pil(local_settings["garment_mask"], output=True).convert("L")
+          current_local = Image.open(fixture / "low-light-local.png").convert("RGB")
+          projected = portrait_in_standard_frame(source, current_local, face_mask)
+          assert projected.size == output_size(source.size) == recorded.size
+          rescaled_source = source.resize(projected.size, Image.Resampling.LANCZOS)
+          outside = face_mask.resize(projected.size, Image.Resampling.NEAREST)
+          exterior = ImageChops.multiply(ImageChops.difference(projected, rescaled_source),
+                                         ImageChops.invert(outside).convert("RGB"))
+          assert exterior.getbbox() is None
+          print("Automatic portrait preserved the public output dimensions and exterior pixels")
           result = {"images": [pil_to_b64(recorded)], "metrics": {}}
           skin_match.refine_result_skin({
               "images": [pil_to_b64(source)], "prompt": "Lift the shadows on the person's face slightly",

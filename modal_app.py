@@ -204,6 +204,10 @@ class Model:
                                          preserve_texture=profile == "precision")
                        for img in outputs]
             hints["reviews"] = [inspect_local_edit(original, img, box, mask) for img in outputs]
+            if automatic == "portrait":
+                from common.photo_routing import portrait_in_standard_frame
+
+                outputs = [portrait_in_standard_frame(original, img, raster) for img in outputs]
         elif payload.get("selection"):
             from common.selection import apply_selection
             outputs = [apply_selection(images[0], img, payload["selection"]) for img in outputs]

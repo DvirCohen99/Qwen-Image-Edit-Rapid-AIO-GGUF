@@ -3,7 +3,7 @@ import re
 
 from PIL import Image
 
-from common.imgcodec import b64_to_pil, pil_to_b64
+from common.imgcodec import b64_to_pil, output_size, pil_to_b64
 from common.skin_match import visible_skin
 
 _FACE_TONE = r"(?:the (?:person['’]s |subject['’]s |model['’]s )?|his |her )?face"
@@ -111,3 +111,13 @@ def single_face_mask(detected):
     for index in biggest:
         mask[index] = 255
     return Image.frombytes("L", (side, side), bytes(mask))
+
+
+def portrait_in_standard_frame(original, edited, mask):
+    """Publish an automatic edit at the same size as an ordinary edit."""
+    size = output_size(original.size)
+    resample = Image.Resampling.LANCZOS
+    baseline = original.resize(size, resample)
+    adjusted = edited.resize(size, resample)
+    selected = mask.resize(size, Image.Resampling.NEAREST)
+    return Image.composite(adjusted, baseline, selected)

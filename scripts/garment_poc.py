@@ -11,6 +11,7 @@ from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageSta
 from playwright.sync_api import expect, sync_playwright
 from skimage import data
 
+from common.imgcodec import output_size
 from common.selection import selection_mask
 
 
@@ -196,7 +197,12 @@ def run(endpoint, password, revision):
                 expect(page.locator("#result")).to_be_hidden()
 
             local = Image.open(root / f"{name}-local.png").convert("RGB")
-            assert local.size == original.size
+            if automatic_portrait:
+                assert local.size == output_size(original.size)
+                original = original.resize(local.size, Image.Resampling.LANCZOS)
+                mask = mask.resize(local.size, Image.Resampling.NEAREST)
+            else:
+                assert local.size == original.size
             delta = ImageChops.difference(local, original)
             assert delta.getbbox(), f"{name}: No pixels changed"
             exterior = mask.point([255] + [0] * 255).convert("RGB")
@@ -213,7 +219,10 @@ def run(endpoint, password, revision):
                 assert local_metrics.get("portrait_conditioning")
                 if not automatic_portrait:
                     assert scoped["mask_target"] == "portrait"
-                common_region = ImageChops.multiply(mask, Image.open(baseline_root / f"{name}-mask.png").convert("L"))
+                recorded_mask = Image.open(baseline_root / f"{name}-mask.png").convert("L")
+                recorded_mask = recorded_mask.resize(mask.size, Image.Resampling.NEAREST)
+                baseline_image = baseline_image.resize(local.size, Image.Resampling.LANCZOS)
+                common_region = ImageChops.multiply(mask, recorded_mask)
                 common_region = common_region.filter(ImageFilter.MinFilter(9)).point([0] * 128 + [255] * 128)
                 assert common_region.histogram()[255] > 100
                 local_metrics["portrait_comparison"] = portrait_comparison(original, baseline_image, local, common_region)

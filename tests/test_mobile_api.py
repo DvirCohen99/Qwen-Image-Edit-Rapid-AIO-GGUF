@@ -125,6 +125,23 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result.getpixel((2,2)),(255,0,0))
 
 
+    def test_mask_softens_only_inside_selection(self):
+        from PIL import ImageChops
+        from common.selection import apply_selection
+        original = Image.new("RGB", (320,240), "red")
+        edited = Image.new("RGB", original.size, "blue")
+        result = apply_selection(original, edited, [[[.25,.25],[.75,.25],[.75,.75],[.25,.75]]])
+        diff = ImageChops.difference(original, result)
+        left, top, right, bottom = diff.getbbox()
+        self.assertGreaterEqual(left, 80)
+        self.assertGreaterEqual(top, 60)
+        self.assertLessEqual(right, 240)
+        self.assertLessEqual(bottom, 180)
+        self.assertEqual(result.getpixel((160,120)), (0,0,255))
+        self.assertGreater(result.getpixel((84,120))[2], 0)
+        self.assertLess(result.getpixel((84,120))[2], 255)
+
+
 class DeviceLoginTests(unittest.TestCase):
     def test_device_invite_pin_and_logout(self):
         invite = "f" * 43

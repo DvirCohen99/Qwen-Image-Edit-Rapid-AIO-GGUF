@@ -37,6 +37,25 @@ def run():
         page.locator("#pass").fill("Dv")
         page.locator("#auth button[type=submit]").click()
         expect(page.locator("#workspace")).to_be_visible()
+        # Simulate an installed copy that does not inherit browser cookies/storage.
+        with browser.new_context(viewport={"width":390,"height":844}, has_touch=True, is_mobile=True) as app:
+            installed = app.new_page()
+            installed.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            installed.goto(base)
+            expect(installed.locator("#install")).to_be_hidden()
+            installed.locator("#pass").fill("Dv")
+            installed.locator("#auth button[type=submit]").click()
+            expect(installed.locator("#pairLink")).to_be_visible()
+            installed.locator("#pairLink").fill("https://other.invalid/#device=" + "A"*43)
+            installed.locator("#auth button[type=submit]").click()
+            expect(installed.locator("#loginError")).to_contain_text("הקישור הפרטי המלא")
+            assert not app.cookies()
+            installed.locator("#pairLink").fill(base + "/#device=" + "A"*43)
+            installed.locator("#auth button[type=submit]").click()
+            expect(installed.locator("#workspace")).to_be_visible()
+            assert installed.locator("#pairLink").input_value() == ""
+            installed.reload()
+            expect(installed.locator("#workspace")).to_be_visible()
         for width in [320,360,390,430,768,1440]:
             page.set_viewport_size({"width":width,"height":860})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"),width
@@ -81,6 +100,9 @@ def run():
         expect(page.locator("#result")).to_be_visible(timeout=25000)
         expect(page.locator("#preview")).to_be_visible()
         expect(page.locator("#meta bdi")).to_have_text("96×64")
+        page.locator("#processingDetails summary").click()
+        expect(page.locator("#processingInfo")).to_contain_text("fixture-checkpoint")
+        page.locator("#processingDetails summary").click()
         assert page.locator("#viewer").bounding_box()["height"] < 300
         if screenshot_dir:
             page.locator("#result").screenshot(path=str(Path(screenshot_dir) / "result.png"))

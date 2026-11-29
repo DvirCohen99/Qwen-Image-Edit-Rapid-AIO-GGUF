@@ -245,6 +245,9 @@ details[open] summary { color: var(--text); }
 .password-row { display: flex; gap: 8px; margin: 6px 0 14px; }
 #login .password-row input { min-width: 0; }
 #togglePass { flex-shrink: 0; }
+#pairDevice { margin: 2px 0 14px; }
+#pairDevice[open] input { margin-top: 6px; }
+#processingInfo { overflow-wrap: anywhere; }
 #loginStatus { color: var(--muted); }
 #error, #loginError { color: #ffc4b7; }
 #error:empty, #loginError:empty, #loginStatus:empty, #delay:empty { display: none; }

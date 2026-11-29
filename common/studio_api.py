@@ -108,7 +108,7 @@ def build_api(jobs, password, assets, secure=True, release=None, device_digest=N
         pin = hmac.compare_digest(value, DEVICE_PIN)
         if not hmac.compare_digest(value, secret) and not (pin and (device or enroll)):
             if pin and device_digest:
-                raise HTTPException(401, "פתח את הקישור הפרטי לסטודיו בדפדפן הזה ואז הזן את הקוד.")
+                raise HTTPException(401, "כדי לחבר את הסטודיו, פתח את ״חיבור האפליקציה״ והדבק את הקישור הפרטי.")
             raise HTTPException(401, "הקוד או הסיסמה שגויים")
         response = Response(status_code=204)
         response.set_cookie("studio", signed_cookie("session", SESSION_AGE), max_age=SESSION_AGE,

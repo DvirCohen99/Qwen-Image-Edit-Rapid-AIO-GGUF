@@ -58,7 +58,18 @@ async function api(path, options) {
   }
   return response;
 }
-function loginView() { hide('boot'); hide('login',false); ['workspace','result','status','exit','openHistory'].forEach(id => hide(id));}
+function loginView() {
+  hide('boot'); hide('login',false);
+  ['workspace','result','status','exit','openHistory'].forEach(id => hide(id));
+}
+function inviteFromLink(value) {
+  const link = new URL(value);
+  const token = new URLSearchParams(link.hash.slice(1)).get('device') || '';
+  if (link.origin !== location.origin || !/^[a-zA-Z0-9_-]{43}$/.test(token)) {
+    throw new Error('יש להדביק את קישור הכניסה הפרטי המלא לסטודיו.');
+  }
+  return token;
+}
 async function enter() {
   hide('boot'); hide('login'); ['workspace','exit','openHistory'].forEach(id => hide(id,false)); say('loginError','');
   $('prompt').value = localStorage.getItem(draftKey) || '';
@@ -110,16 +121,25 @@ $('auth').onsubmit = async event => {
   say('loginError', '');
   say('loginStatus', 'מתחבר לסטודיו…');
   try {
+    const link = $('pairLink').value.trim();
+    let invite = deviceInvite;
+    if (link) {
+      try { invite = inviteFromLink(link); }
+      catch { throw new Error('יש להדביק את קישור הכניסה הפרטי המלא לסטודיו.'); }
+    }
     await api('/session', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({password: $('pass').value, deviceInvite}),
+      body: JSON.stringify({password: $('pass').value, deviceInvite: invite}),
     });
     deviceInvite = null;
+    $('pairLink').value = '';
+    $('pairDevice').open = false;
     hide('deviceHint');
     $('pass').value = '';
     await enter();
   } catch (error) {
+    if (!deviceInvite && error.status === 401) $('pairDevice').open = true;
     say('loginError', error.message);
   } finally {
     button.disabled = false;
@@ -269,7 +289,8 @@ async function finish(state) {
   if(finishing)return;finishing=true;
   try {stage('מוריד את התוצאה',undefined,undefined,'done'); const outputs=[];
     for(let i=0;i<state.count;i++)outputs.push(await (await api('/v1/jobs/'+current.id+'/output/'+i)).blob());
-    const completed={...current,status:'done',outputs,seed:state.seed,seconds:state.seconds};
+    const completed={...current,status:'done',outputs,seed:state.seed,seconds:state.seconds,
+      model:state.metrics?.model, base:state.metrics?.base, scheduler:state.metrics?.scheduler};
     try{await database('put',completed);}catch{say('error','אין די מקום להיסטוריה. אפשר להוריד את התוצאה כעת.');}
     current=completed;stopTimer();lock(false);await showResult(completed);
   }finally{finishing=false;}
@@ -277,6 +298,12 @@ async function finish(state) {
 async function showResult(job){
   displayed=job;index=0;revoke(resultUrls);resultUrls=job.outputs.map(url);resultUrls.push(url(job.files[0].blob));
   $('switcher').replaceChildren();job.outputs.forEach((_,i)=>{if(job.outputs.length<2)return;const button=document.createElement('button');button.textContent='תוצאה '+(i+1);button.onclick=()=>select(i);$('switcher').append(button);});
+  hide('processingDetails', !job.model);
+  $('processingDetails').open = false;
+  if (job.model) {
+    say('processingInfo', [job.base, job.model, job.scheduler,
+      job.options.num_inference_steps + ' steps', 'CFG ' + job.options.true_cfg_scale].filter(Boolean).join(' · '));
+  }
   hide('status');hide('result',false);select(0);reveal('result');
 }
 function resetCompare(){hide('before');hide('slideLabel');$('viewer').classList.remove('side','zoom');$('before').style.clipPath='';}

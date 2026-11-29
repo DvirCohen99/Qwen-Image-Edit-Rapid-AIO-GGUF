@@ -50,16 +50,26 @@ def prepare_garment(image, mask):
     return box, image.crop(box), native.crop(box)
 
 
-def composite_garment(original, rendered, box, mask, *, preserve_texture=False):
+def composite_garment(original, rendered, box, mask, *, target="garment", preserve_texture=False):
     """Blend inward while keeping every pixel outside the mask identical."""
-    radius = max(.65, min(2.5, min(mask.size) / 450))
+    # An outlined area crosses surfaces, so it needs a wider interior transition.
+    # A classified garment edge follows a seam and needs a much narrower one.
+    radius = (max(2, min(18, min(mask.size) / 24)) if target == "manual"
+              else max(.65, min(2.5, min(mask.size) / 450)))
     feather = mask.filter(ImageFilter.GaussianBlur(radius)).point(
         [max(0, (alpha - 128) * 255 // 127) for alpha in range(256)]
     )
     alpha = ImageChops.multiply(feather, mask)
     patch = rendered.resize(mask.size, Image.Resampling.LANCZOS).convert("RGB")
+    source = original.crop(box)
+    if target == "garment":
+        # Leave less original dye at an edge when the garment color changes strongly.
+        color_change = ImageChops.difference(source, patch).convert("L").point(
+            [max(0, min(255, (n - 45) * 7)) for n in range(256)]
+        )
+        alpha = Image.composite(mask, alpha, color_change)
     if preserve_texture:
-        patch = restore_texture(original.crop(box), patch)
+        patch = restore_texture(source, patch)
     result = original.copy()
     result.paste(patch, box, alpha)
     return result

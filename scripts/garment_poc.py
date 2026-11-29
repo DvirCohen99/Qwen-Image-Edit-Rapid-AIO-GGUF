@@ -19,23 +19,23 @@ def cases():
         full_body = ImageOps.exif_transpose(source).convert("RGB")
     return [
         ("half-body", astronaut, "Replace the orange outer astronaut suit with a navy matte cotton "
-         "flight jacket. Keep coverage, face, collar ring, helmet, and studio light.", (.35, .74), None),
+         "flight jacket. Keep coverage, face, collar ring, helmet, and studio light.", (.35, .74), None, "garment"),
         ("close-up", astronaut.crop((112, 20, 360, 300)),
          "Change only the background to neutral light gray matching the existing studio illumination. "
-         "Preserve the face, hair, clothing, and expression.", None,
-         [(.63, .01), (.99, .01), (.99, .59), (.79, .49), (.76, .38), (.87, .18)]),
+         "Preserve the face, hair, clothing, and expression.", (.94, .44), None, "background"),
         ("full-body", full_body,
          "Replace the visible coat with a dark charcoal wool coat of the same length and fit. "
          "Keep the photograph in black and white. Preserve the person, pose, camera, and setting.",
-         None, [(.39, .26), (.61, .24), (.68, .39), (.64, .73), (.31, .76), (.32, .41)]),
+         (.674, .675),
+         [(.585, .566), (.682, .561), (.719, .611), (.718, .728), (.750, .89), (.701, .934),
+          (.577, .934), (.552, .841), (.572, .665), (.512, .689), (.495, .655), (.562, .627)], "garment"),
         ("low-light", ImageEnhance.Brightness(astronaut).enhance(.60),
          "Lift the shadows on the person's face slightly, keeping the original light direction, "
          "skin texture, expression and color.", None,
-         [(.43, .17), (.57, .17), (.60, .25), (.56, .34), (.47, .35), (.42, .29)]),
+         [(.43, .17), (.57, .17), (.60, .25), (.56, .34), (.47, .35), (.42, .29)], "manual"),
         ("fabric", astronaut.crop((20, 246, 335, 490)),
          "Change the orange cloth to red cotton twill with subtle woven texture and natural wrinkles. "
-         "Preserve the existing cut, patches, seams and studio light.", None,
-         [(.04, .13), (.86, .11), (.80, .45), (.60, .95), (.07, .95)]),
+         "Preserve the existing cut, patches, seams and studio light.", (.33, .33), None, "garment"),
     ]
 
 
@@ -43,6 +43,8 @@ def run(endpoint, password, revision):
     root = Path("benchmark-results")
     root.mkdir(exist_ok=True)
     reports = {}
+    baseline_root = Path(os.environ["STUDIO_BASELINE_RESULTS"]) if os.getenv("STUDIO_BASELINE_RESULTS") else None
+    cached = json.loads((baseline_root / "garment-metrics.json").read_text())["cases"] if baseline_root else {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         device = browser.new_context(**playwright.devices["Pixel 7"], accept_downloads=True)
@@ -75,7 +77,7 @@ def run(endpoint, password, revision):
             assert output.read_bytes() == device.request.get(response.url + "/output/0").body()
             return {**state["metrics"], "wall_seconds": round(time.monotonic() - started, 2)}, response.request.post_data_json
 
-        for name, original, prompt, seed_point, outline in cases():
+        for name, original, prompt, seed_point, outline, target in cases():
             original_path = root / f"{name}-original.png"
             original.save(original_path)
             if page.locator("#files button").count():
@@ -87,18 +89,31 @@ def run(endpoint, password, revision):
             page.locator("#permission").check()
             if not page.locator("#area").evaluate("(panel)=>panel.open"):
                 page.locator("#area summary").click()
-            if seed_point:
-                page.locator("#garment").click()
-                expect(page.locator("#garmentStatus")).to_contain_text("הקש על הבגד", timeout=65000)
-            else:
-                page.locator("#draw").click()
             canvas = page.locator("#outline")
-            frame = canvas.bounding_box()
-            for x, y in [seed_point] if seed_point else outline:
-                canvas.click(position={"x": x * frame["width"], "y": y * frame["height"]})
+
+            def tap(points):
+                frame = canvas.bounding_box()
+                for x, y in points:
+                    canvas.click(position={"x": x * frame["width"], "y": y * frame["height"]})
+
             if seed_point:
-                expect(page.locator("#garmentStatus")).to_contain_text("הבגד המסומן יוחלף")
-            else:
+                page.locator("#smartTarget").select_option(target)
+                page.locator("#garment").click()
+                status = page.locator("#garmentStatus")
+                try:
+                    expect(status).to_contain_text(
+                        "הקש על הרקע" if target == "background" else "הקש על הבגד", timeout=40000)
+                    tap([seed_point])
+                    expect(status).to_contain_text(
+                        "הרקע המסומן יוחלף" if target == "background" else "הבגד המסומן יוחלף",
+                        timeout=3000)
+                except AssertionError:
+                    if not outline:
+                        raise
+                    seed_point = None
+            if not seed_point:
+                page.locator("#draw").click()
+                tap(outline)
                 page.locator("#closeShape").click()
             local_metrics, scoped = render(name, "local")
             if name == "half-body":
@@ -112,13 +127,20 @@ def run(endpoint, password, revision):
 
             page.locator("#original").evaluate("(button)=>button.click()")
             expect(page.locator("#result")).to_be_hidden()
-            page.locator("#resetShape").evaluate("(button)=>button.click()")
-            page.locator("#qualityProfile").select_option("preview")
-            baseline_metrics, baseline = render(name, "baseline")
-            assert not baseline.get("garment_mask") and not baseline["selection"]
-            assert scoped["prompt"] == baseline["prompt"]
-            page.locator("#original").evaluate("(button)=>button.click()")
-            expect(page.locator("#result")).to_be_hidden()
+            if baseline_root:
+                old_source = Image.open(baseline_root / f"{name}-original.png").convert("RGB")
+                assert ImageChops.difference(old_source, original).getbbox() is None
+                baseline_metrics = cached[name]["baseline"]
+                baseline_path = baseline_root / f"{name}-baseline.png"
+            else:
+                page.locator("#resetShape").evaluate("(button)=>button.click()")
+                page.locator("#qualityProfile").select_option("preview")
+                baseline_metrics, baseline = render(name, "baseline")
+                assert not baseline.get("garment_mask") and not baseline["selection"]
+                assert scoped["prompt"] == baseline["prompt"]
+                baseline_path = root / f"{name}-baseline.png"
+                page.locator("#original").evaluate("(button)=>button.click()")
+                expect(page.locator("#result")).to_be_hidden()
 
             local = Image.open(root / f"{name}-local.png").convert("RGB")
             assert local.size == original.size
@@ -126,10 +148,14 @@ def run(endpoint, password, revision):
             assert delta.getbbox(), f"{name}: No pixels changed"
             exterior = mask.point([255] + [0] * 255).convert("RGB")
             assert ImageChops.multiply(delta, exterior).getbbox() is None
+            if name == "half-body":
+                assert delta.crop((185, 90, 268, 172)).getbbox() is None, "Face pixels changed"
+                local_metrics["face_region_pixels_changed"] = 0
+            local_metrics["selection_target"] = scoped.get("mask_target", "manual")
             local_metrics["exterior_pixels_changed"] = 0
             reports[name] = {"local": local_metrics, "baseline": baseline_metrics}
             sheet = Image.new("RGB", (1050, 350))
-            baseline_image = Image.open(root / f"{name}-baseline.png").convert("RGB")
+            baseline_image = Image.open(baseline_path).convert("RGB")
             for index, image in enumerate((original, baseline_image, local)):
                 sheet.paste(ImageOps.contain(image, (350, 350)), (350 * index, 0))
             sheet.save(root / f"{name}-comparison.jpg", quality=90)

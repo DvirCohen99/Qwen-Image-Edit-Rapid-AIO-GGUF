@@ -148,6 +148,9 @@ jobs:
     needs: [tests, browser]
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'studio/garment-edit-poc' && github.run_attempt == 1
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 14
     concurrency:
       group: modal-smoke
@@ -158,7 +161,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Validate five preserved-photo editing cases" ]; then
+          if [ "$(git log -1 --format=%s)" = "Verify refined garment and scene boundaries" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-python@v5
@@ -169,7 +172,14 @@ jobs:
         run: |
           pip install modal==1.6.4 scikit-image==0.25.2 playwright pillow
           python -m playwright install --with-deps chromium
-      - name: Compare five fixed-seed cases in an isolated Modal app
+      - uses: actions/download-artifact@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          name: garment-realism-evidence
+          path: benchmark-baselines
+          run-id: 46281391520
+          github-token: ${{ github.token }}
+      - name: Compare five fixed-seed cases with recorded baselines
         if: steps.gate.outputs.run == 'true'
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
@@ -185,6 +195,7 @@ jobs:
           MODAL_MEMORY_MIB: "49152"
           STUDIO_GARMENT_POC: "1"
           STUDIO_FULL_BODY_FIXTURE: /tmp/studio-full-body.jpg
+          STUDIO_BASELINE_RESULTS: benchmark-baselines
           STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           test -n "$MODAL_AUTH_TOKEN"

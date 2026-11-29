@@ -140,6 +140,7 @@ class Model:
         original = images[0]
         prompt = payload["prompt"]
         garment = payload.get("garment_mask")
+        target = payload.get("mask_target", "garment") if garment else "manual"
         profile = payload.get("quality_profile", "preview")
         local = bool(garment) or profile != "preview"
         hints = {}
@@ -150,7 +151,7 @@ class Model:
             raster = garment_mask(garment) if garment else selection_mask(original.size, payload["selection"])[0]
             box, images[0], mask = prepare_garment(original, raster)
             hints = {"quality_profile": profile, "roi_size": list(images[0].size)}
-            if garment:
+            if target == "garment":
                 prompt += GARMENT_GUIDANCE
         outputs = run_edit(
             self.pipe,
@@ -166,7 +167,8 @@ class Model:
         report(key, "saving")
         if local:
             from common.garment import composite_garment, inspect_local_edit
-            outputs = [composite_garment(original, img, box, mask, preserve_texture=profile == "precision")
+            outputs = [composite_garment(original, img, box, mask, target=target,
+                                         preserve_texture=profile == "precision")
                        for img in outputs]
             hints["reviews"] = [inspect_local_edit(original, img, box, mask) for img in outputs]
         elif payload.get("selection"):

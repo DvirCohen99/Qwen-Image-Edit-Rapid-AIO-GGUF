@@ -43,6 +43,11 @@ def validate_payload(payload):
         seed = random.randint(0, MAX_SEED)
     shapes = polygons(payload.get("selection"))
     garment = payload.get("garment_mask")
+    target = payload.get("mask_target", "garment")
+    if target not in ("garment", "background"):
+        raise ValueError("Invalid smart selection target")
+    if "mask_target" in payload and garment is None:
+        raise ValueError("A smart selection requires a mask")
     if garment is not None:
         if shapes:
             raise ValueError("Use one selection mode")
@@ -56,7 +61,7 @@ def validate_payload(payload):
     return {
         "prompt": prompt.strip(), "images": images, "selection": shapes,
         "quality_profile": profile,
-        **({"garment_mask": garment} if garment is not None else {}),
+        **({"garment_mask": garment, "mask_target": target} if garment is not None else {}),
         "negative_prompt": negative.strip() or " ",
         "seed": _number(seed, "seed", 0, MAX_SEED, True),
         "true_cfg_scale": _number(payload.get("true_cfg_scale", 1.0), "true_cfg_scale", 1, 10),

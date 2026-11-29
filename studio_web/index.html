@@ -53,7 +53,10 @@
     <label id="sourcePick" class="button" for="pick"><span id="pickLabel">בחירת תמונה</span><input id="pick" aria-labelledby="pickLabel" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
   </div>
 <details id="area" hidden><summary>בחירת אזור או בגד</summary>
+<div class="actions">
+<select id="smartTarget" aria-label="אזור לזיהוי"><option value="garment">בגד</option><option value="background">רקע</option></select>
 <button id="garment" type="button">זיהוי בגד</button>
+</div>
 <p id="garmentStatus" class="muted" role="status" hidden></p>
 <p class="muted">הקש סביב האזור שברצונך לשנות וסגור את הסימון. המעבר מתרכך בתוך גבולות הסימון. בסימון ידני יישמר המקור מחוץ לאזור ברזולוציית הפלט.</p><div class="actions"><button id="draw">סימון אזור</button><button id="undoVertex" disabled>ביטול נקודה</button><button id="closeShape" disabled>סגירת הסימון</button><button id="resetShape" disabled>ניקוי סימון</button></div><small id="vertices" role="status"></small></details><div id="files"></div><p id="referenceNote" class="muted" hidden>תמונות ייחוס: יכולת ניסיונית, טרם אומתה מקצה לקצה. מומלץ להתחיל בתמונה אחת.</p><p class="muted" id="dimensions" hidden></p></section>
 <section class="card" id="editor"><h2><label for="prompt">מה לשנות בתמונה?</label></h2><textarea id="prompt" dir="auto" maxlength="4000" placeholder="למשל, שנה את צבע המעיל לכחול."></textarea><div class="actions prompt-tools"><select id="template" aria-label="תבנית הוראה"><option value="">תבניות עריכה</option><option value="realism">ריאליזם צילומי</option><option value="background">החלפת רקע</option><option value="light">תאורה טבעית</option><option value="remove">הסרת אובייקט</option></select><button id="improve">הצעת ניסוח</button></div><section id="proposal" hidden><p id="proposed" dir="auto"></p><button id="apply">החל ניסוח</button> <button id="dismiss">סגירה</button></section>

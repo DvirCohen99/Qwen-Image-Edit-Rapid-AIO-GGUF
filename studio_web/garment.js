@@ -35,9 +35,14 @@ export async function recognizeGarments(image) {
   }
 }
 
-export function selectGarment({labels, pixels}, x, y) {
+export function selectGarment({labels, pixels}, x, y, target) {
   const start = Math.min(side - 1, Math.floor(y * side)) * side +
     Math.min(side - 1, Math.floor(x * side));
+  // Background may be disconnected around a person reaching across the frame.
+  if (target === 'background') {
+    if (labels[start] !== 0) return null;
+    return encodeMask(labels.map(label => label === 0 ? 1 : 0));
+  }
   if (labels[start] !== clothes) return null;
 
   const selected = new Uint8Array(labels.length);
@@ -61,14 +66,14 @@ export function selectGarment({labels, pixels}, x, y) {
   // Recover a narrow fringe only when it closely matches adjacent garment fibers.
   // Never expand into protected skin, hair, or another connected component.
   let first = 0;
-  for (let ring = 0; ring < 2; ring++) {
+  for (let ring = 0; ring < 3; ring++) {
     const limit = end;
     function extend(from, to) {
       if (selected[to] || ![0, 5].includes(labels[to])) return;
       const a = from * 4, b = to * 4;
       const dr = pixels[a] - pixels[b], dg = pixels[a + 1] - pixels[b + 1], db = pixels[a + 2] - pixels[b + 2];
-      if (dr * dr + dg * dg + db * db > 38 ** 2) return;
-      if (Math.abs(dr - dg) + Math.abs(dg - db) > 21) return;
+      if (dr * dr + dg * dg + db * db > 43 ** 2) return;
+      if (Math.abs(dr - dg) + Math.abs(dg - db) > 27) return;
       queue[end++] = to;
       selected[to] = 1;
     }
@@ -81,8 +86,12 @@ export function selectGarment({labels, pixels}, x, y) {
     }
     first = limit;
   }
-  if (end > labels.length * .9) return null;
+  return encodeMask(selected);
+}
 
+function encodeMask(selected) {
+  const size = selected.reduce((total, pixel) => total + pixel, 0);
+  if (size < 24 || size > selected.length * .9) return null;
   const mask = document.createElement('canvas');
   mask.width = mask.height = side;
   const context = mask.getContext('2d');

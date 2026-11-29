@@ -24,6 +24,7 @@ def verify(base):
 
     status, home = request("/")
     assert status == 200 and b'id="timeline"' in home and b'id="boot"' in home
+    assert b'id="pairLink"' in home and b'id="processingDetails"' in home
     assert b"backdrop-filter:" in request("/studio.css")[1]
     assert request("/session")[0] == 401
     assert request("/session", {"password": "Dv"})[0] == 401

@@ -1,6 +1,6 @@
 """User-defined polygons in oriented primary-image coordinates."""
 import math
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 
 def polygons(value):
@@ -22,12 +22,22 @@ def polygons(value):
 def apply_selection(original, edited, shapes):
     if not shapes:
         return edited
-    # Rasterize at 2x to antialias the polygon boundary; no blur or filter on either photo.
+    # Antialias the polygons at 2x. Soften the alpha inward to avoid a sharp
+    # compositing seam, without changing any pixels beyond the polygon.
     w,h=edited.size
     mask=Image.new("L",(2*w,2*h),0)
     draw=ImageDraw.Draw(mask)
+    spans = []
     for shape in shapes:
         draw.polygon([(round(x*(2*w-1)),round(y*(2*h-1))) for x,y in shape],fill=255)
-    mask=mask.resize(edited.size,Image.Resampling.BOX)
+        xs, ys = zip(*shape)
+        spans.append(min((max(xs)-min(xs))*w, (max(ys)-min(ys))*h))
+    mask = mask.resize(edited.size, Image.Resampling.BOX)
+    radius = min(10, min(spans) * .04)
+    if radius >= 1:
+        inward = mask.filter(ImageFilter.GaussianBlur(radius)).point(
+            [max(0, (alpha-128)*255//127) for alpha in range(256)]
+        )
+        mask = ImageChops.multiply(mask, inward)
     base=original.resize(edited.size,Image.Resampling.LANCZOS)
     return Image.composite(edited.convert("RGB"),base.convert("RGB"),mask)

@@ -31,7 +31,8 @@ def spawn(payload, key):
         records["progress/"+key] = {"stage":"editing","completed":1,"total":4}
         time.sleep(2)
         outputs[key] = {"images":[pil_to_b64(Image.new("RGB",(96,64),"blue"))],"seed":payload["seed"]}
-        records["progress/"+key] = {"stage":"done","count":1,"seconds":2.4}
+        records["progress/"+key] = {"stage":"done","count":1,"seconds":2.4,
+                                    "metrics":{"model":"fixture-checkpoint","base":"fixture-base","scheduler":"fixture-scheduler"}}
     threading.Thread(target=run, daemon=True).start()
     return key
 

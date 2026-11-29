@@ -44,8 +44,16 @@ def run():
                 box=page.locator(selector).bounding_box()
                 assert box and box["x"]>=0 and box["x"]+box["width"]<=width+1,(width,selector,box)
         page.set_viewport_size({"width":390,"height":844})
+        expect(page.locator("#pickLabel")).to_have_text("בחירת תמונה")
+        assert page.locator("#stage").bounding_box()["height"] <= 176
+        assert page.locator("#submit").bounding_box()["y"] < 730
+        screenshot_dir = os.getenv("BROWSER_SCREENSHOTS")
+        if screenshot_dir:
+            Path(screenshot_dir).mkdir(exist_ok=True)
+            page.screenshot(path=str(Path(screenshot_dir) / "mobile-home.png"))
         page.locator("#pick").set_input_files({"name":"test.png","mimeType":"image/png","buffer":stream.getvalue()})
         expect(page.locator("#dimensions bdi").last).to_have_text("1248×832")
+        expect(page.locator("#pickLabel")).to_have_text("הוספת ייחוס")
         page.locator("#area summary").click()
         page.locator("#draw").click()
         for x,y in [(30,25),(85,24),(70,80)]:
@@ -58,9 +66,7 @@ def run():
         page.locator("#apply").click()
         assert "Preserve" in page.locator("#prompt").input_value()
         page.locator("#permission").check()
-        screenshot_dir = os.getenv("BROWSER_SCREENSHOTS")
         if screenshot_dir:
-            Path(screenshot_dir).mkdir(exist_ok=True)
             page.screenshot(path=str(Path(screenshot_dir) / "editor.png"), full_page=True)
         initial=ctx.request.get(base+"/fixture/count/calls").json()
         page.locator("#submit").evaluate("(button)=>{button.click();button.click()}")

@@ -24,7 +24,7 @@ def verify(base):
 
     status, home = request("/")
     assert status == 200 and b'id="timeline"' in home and b'id="boot"' in home
-    assert b"backdrop-filter: blur(15px)" in request("/studio.css")[1]
+    assert b"backdrop-filter:" in request("/studio.css")[1]
     assert request("/session")[0] == 401
     assert request("/session", {"password": "Dv"})[0] == 401
     assert request("/session", {"password": os.environ["MODAL_AUTH_TOKEN"].strip()})[0] == 204

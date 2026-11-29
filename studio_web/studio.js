@@ -62,6 +62,7 @@ function loginView() { hide('boot'); hide('login',false); ['workspace','result',
 async function enter() {
   hide('boot'); hide('login'); ['workspace','exit','openHistory'].forEach(id => hide(id,false)); say('loginError','');
   $('prompt').value = localStorage.getItem(draftKey) || '';
+  hide('clear', !$('prompt').value.trim());
   const key = localStorage.getItem(idKey);
   if (key && !sending) {
     current = await database('get',key);
@@ -126,7 +127,11 @@ $('auth').onsubmit = async event => {
   }
 };
 $('exit').onclick = async () => {try {await api('/session',{method:'DELETE'}); location.reload();} catch(err){fail(err);}};
-$('prompt').oninput = () => localStorage.setItem(draftKey,$('prompt').value);
+$('prompt').oninput = () => {
+  const value = $('prompt').value;
+  localStorage.setItem(draftKey, value);
+  hide('clear', !value.trim());
+};
 function propose(text) {say('proposed',text); hide('proposal',false);}
 $('template').onchange = e => {if(e.target.value) propose(templates[e.target.value]); e.target.value='';};
 $('improve').onclick = () => {
@@ -152,6 +157,10 @@ function renderFiles() {
   selection.primary(files[0]);
   revoke(previews);previews=files.map(f=>url(f.blob));$('files').replaceChildren();
   hide('preview',!files.length);hide('empty',!!files.length);
+  hide('dimensions',!files.length);
+  $('stage').classList.toggle('has-photo', !!files.length);
+  say('pickLabel', files.length ? 'הוספת ייחוס' : 'בחירת תמונה');
+  hide('sourcePick', files.length >= 3);
   if(files.length) $('preview').src=previews[0]; else $('preview').removeAttribute('src');
   files.forEach((item,i)=>{
     const row=document.createElement('div');row.className='file';
@@ -169,7 +178,6 @@ function renderFiles() {
     $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
       ' · פלט מתוכנן ',sizeLabel(ow,oh));
   }
-  else say('dimensions','התמונה הראשונה היא המקור. אפשר לצרף עד שתי תמונות ייחוס.');
   hide('referenceNote',files.length<2);
 }
 async function inspect(blob) {
@@ -187,8 +195,18 @@ async function add(items) {
   } catch(e){fail(e);}
 }
 for(const id of ['pick','camera']) $(id).onchange=async e=>{await add(e.target.files);e.target.value='';};
-$('stage').ondragover=e=>e.preventDefault();
-$('stage').ondrop=e=>{e.preventDefault();if(!busy)void add(e.dataTransfer.files);};
+$('stage').ondragover = event => {
+  event.preventDefault();
+  if (!busy) $('stage').classList.add('dragging');
+};
+$('stage').ondragleave = event => {
+  if (!$('stage').contains(event.relatedTarget)) $('stage').classList.remove('dragging');
+};
+$('stage').ondrop = event => {
+  event.preventDefault();
+  $('stage').classList.remove('dragging');
+  if (!busy) void add(event.dataTransfer.files);
+};
 function options() {
   for(const id of ['steps','count','cfg','seed']) if(!$(id).checkValidity() || (id!=='seed' && !$(id).value)) throw new Error('בדוק את ההגדרות המתקדמות.');
   return {selection:selection.value(),prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};

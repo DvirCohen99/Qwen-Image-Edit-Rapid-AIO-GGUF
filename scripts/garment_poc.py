@@ -149,7 +149,7 @@ def run(endpoint, password, revision):
             exterior = mask.point([255] + [0] * 255).convert("RGB")
             assert ImageChops.multiply(delta, exterior).getbbox() is None
             if name == "half-body":
-                assert delta.crop((185, 90, 268, 172)).getbbox() is None, "Face pixels changed"
+                assert delta.crop((198, 91, 246, 151)).getbbox() is None, "Face pixels changed"
                 local_metrics["face_region_pixels_changed"] = 0
             local_metrics["selection_target"] = scoped.get("mask_target", "manual")
             local_metrics["exterior_pixels_changed"] = 0

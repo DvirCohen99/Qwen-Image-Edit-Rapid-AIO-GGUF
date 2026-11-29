@@ -143,3 +143,41 @@ jobs:
           name: release-browser-edit
           path: benchmark-results/
           retention-days: 7
+
+  budget-runtime:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'studio/balance-and-menu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install modal==1.6.4
+      - name: Verify workspace billing access from Modal CPU runtime
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          cat > /tmp/modal_billing_probe.py <<'PY'
+          import os
+          import modal
+
+          for key in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
+              os.environ[key] = os.environ[key].strip()
+          app = modal.App("qwen-studio-billing-probe")
+
+          @app.function(timeout=30, max_containers=1)
+          def read():
+              try:
+                  summary = modal.Workspace.from_context().billing.summary("this month")
+              except Exception as exc:
+                  return {"available": False, "failure": type(exc).__name__}
+              return {"available": True, "resources": sorted(summary.metered_cost_breakdown),
+                      "adjustments": sorted(summary.adjustments), "total": str(summary.metered_cost)}
+
+          @app.local_entrypoint()
+          def diagnose():
+              print("BILLING_CPU_PROBE", read.remote())
+          PY
+          modal run /tmp/modal_billing_probe.py::diagnose

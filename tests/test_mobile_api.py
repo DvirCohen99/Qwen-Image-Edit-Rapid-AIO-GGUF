@@ -166,3 +166,42 @@ class DeviceLoginTests(unittest.TestCase):
         fresh = TestClient(app, base_url="https://studio.test")
         self.assertEqual(fresh.get("/session", headers={"authorization": "Bearer Dv"}).status_code, 401)
         self.assertEqual(fresh.post("/session", json={"password": "original-password"}).status_code, 204)
+
+
+class BudgetTests(unittest.TestCase):
+    def test_refresh_cache_and_month_boundary(self):
+        from common.budget import budget_reader
+        from datetime import datetime, timedelta, timezone
+        from decimal import Decimal
+        from types import SimpleNamespace
+
+        now = datetime(2026,11,30,23,52,tzinfo=timezone.utc)
+        available = True
+        calls = []
+        def fetch(cycle):
+            calls.append(cycle)
+            if not available:
+                raise RuntimeError("billing provider unavailable")
+            return SimpleNamespace(metered_cost=Decimal("2.161"))
+        read = budget_reader({}, fetch, clock=lambda: now)
+        self.assertEqual(read()["remaining_usd"], "27.83")
+        self.assertEqual(read()["used_usd"], "2.16")
+        self.assertEqual(calls, ["2026-11"])
+        now += timedelta(minutes=4)
+        available = False
+        self.assertEqual(read()["cycle"], "2026-11")
+        now += timedelta(minutes=5)
+        self.assertIsNone(read())
+        self.assertEqual(calls, ["2026-11", "2026-11", "2026-12"])
+
+    def test_budget_requires_login(self):
+        calls = []
+        def read():
+            calls.append("billing")
+            return {"remaining_usd": "27.84"}
+        with TestClient(build_api(None, "original-password", ".", read_budget=read)) as client:
+            self.assertEqual(client.get("/v1/budget").status_code, 401)
+            self.assertFalse(calls)
+            response = client.get("/v1/budget", headers={"Authorization": "Bearer original-password"})
+            self.assertEqual(response.json()["remaining_usd"], "27.84")
+            self.assertEqual(calls, ["billing"])

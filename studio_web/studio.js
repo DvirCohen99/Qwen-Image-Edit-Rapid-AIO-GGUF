@@ -58,9 +58,41 @@ async function api(path, options) {
   }
   return response;
 }
+const dollars = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
+let budgetPending = false;
+let checkedAt = 0;
+let budgetSnapshot;
+
+async function refreshBudget() {
+  if ($('budget').hidden || document.hidden || budgetPending || Date.now() - checkedAt < 30000) return;
+  budgetPending = true;
+  checkedAt = Date.now();
+  try {
+    budgetSnapshot = await (await api('/v1/budget')).json();
+    say('budgetAmount', dollars.format(Number(budgetSnapshot.remaining_usd)));
+    say('budgetUsage', `נוצלו ${dollars.format(Number(budgetSnapshot.used_usd))} מתוך ${dollars.format(Number(budgetSnapshot.limit_usd))}. היתרה משוערת לפי הדיווח של Modal.`);
+    $('budgetUpdated').dateTime = budgetSnapshot.updated_at;
+    say('budgetUpdated', 'עודכן ' + new Date(budgetSnapshot.updated_at).toLocaleString('he-IL'));
+  } catch {
+    if (!budgetSnapshot) say('budgetAmount','—');
+    say('budgetUsage', budgetSnapshot ? 'מוצגת היתרה האחרונה. כרגע אין עדכון מ־Modal.' : 'יתרת Modal אינה זמינה כרגע.');
+  } finally {
+    budgetPending = false;
+  }
+}
+$('budget').addEventListener('toggle', () => { if ($('budget').open) void refreshBudget(); });
+setInterval(refreshBudget, 180000);
+window.addEventListener('online', refreshBudget);
+document.addEventListener('visibilitychange', refreshBudget);
+document.addEventListener('click', event => {
+  for (const id of ['budget','studioMenu']) if (!$(id).contains(event.target)) $(id).open = false;
+});
+
 function loginView() {
   hide('boot'); hide('login',false);
-  ['workspace','result','status','exit','openHistory'].forEach(id => hide(id));
+  ['workspace','result','status','exit','openHistory','budget'].forEach(id => hide(id));
+  $('studioMenu').open = false;
+  hide('studioMenu', $('install').hidden);
 }
 function inviteFromLink(value) {
   const link = new URL(value);
@@ -71,9 +103,9 @@ function inviteFromLink(value) {
   return token;
 }
 async function enter() {
-  hide('boot'); hide('login'); ['workspace','exit','openHistory'].forEach(id => hide(id,false)); say('loginError','');
+  hide('boot'); hide('login'); ['workspace','exit','openHistory','budget','studioMenu'].forEach(id => hide(id,false)); say('loginError','');
+  void refreshBudget();
   $('prompt').value = localStorage.getItem(draftKey) || '';
-  hide('clear', !$('prompt').value.trim());
   const key = localStorage.getItem(idKey);
   if (key && !sending) {
     current = await database('get',key);
@@ -95,8 +127,10 @@ window.addEventListener('beforeinstallprompt', event => {
 window.addEventListener('appinstalled', () => {
   installPrompt = undefined;
   hide('install');
+  hide('studioMenu', $('exit').hidden);
 });
 $('install').onclick = async () => {
+  $('studioMenu').open = false;
   if (!installPrompt) {
     $('installHelp').showModal();
     return;
@@ -150,7 +184,6 @@ $('exit').onclick = async () => {try {await api('/session',{method:'DELETE'}); l
 $('prompt').oninput = () => {
   const value = $('prompt').value;
   localStorage.setItem(draftKey, value);
-  hide('clear', !value.trim());
 };
 function propose(text) {say('proposed',text); hide('proposal',false);}
 $('template').onchange = e => {if(e.target.value) propose(templates[e.target.value]); e.target.value='';};
@@ -160,7 +193,6 @@ $('improve').onclick = () => {
 };
 $('apply').onclick=()=>{if($('proposed').textContent.length>4000){fail(new Error('ההצעה ארוכה מדי'));return;} $('prompt').value=$('proposed').textContent; $('prompt').oninput();hide('proposal');};
 $('dismiss').onclick=()=>hide('proposal');
-$('clear').onclick=()=>{$('prompt').value='';$('prompt').oninput();hide('proposal');$('prompt').focus();};
 $('cfg').oninput=()=>{$('negative').disabled=Number($('cfg').value)<=1;};
 function dimensions(w,h) {
   const scale=Math.min(1,2048/Math.max(w,h)); w=Math.max(1,Math.round(w*scale)); h=Math.max(1,Math.round(h*scale));
@@ -293,6 +325,7 @@ async function finish(state) {
       model:state.metrics?.model, base:state.metrics?.base, scheduler:state.metrics?.scheduler};
     try{await database('put',completed);}catch{say('error','אין די מקום להיסטוריה. אפשר להוריד את התוצאה כעת.');}
     current=completed;stopTimer();lock(false);await showResult(completed);
+    void refreshBudget();
   }finally{finishing=false;}
 }
 async function showResult(job){
@@ -300,6 +333,7 @@ async function showResult(job){
   $('switcher').replaceChildren();job.outputs.forEach((_,i)=>{if(job.outputs.length<2)return;const button=document.createElement('button');button.textContent='תוצאה '+(i+1);button.onclick=()=>select(i);$('switcher').append(button);});
   hide('processingDetails', !job.model);
   $('processingDetails').open = false;
+  $('resultTools').open = false;
   if (job.model) {
     say('processingInfo', [job.base, job.model, job.scheduler,
       job.options.num_inference_steps + ' steps', 'CFG ' + job.options.true_cfg_scale].filter(Boolean).join(' · '));
@@ -339,6 +373,7 @@ $('continue').onclick=()=>reuse(false).catch(fail);$('original').onclick=()=>reu
 $('variation').onclick=()=>reuse(true,true).catch(fail);
 $('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();selection.restore(displayed.options.selection||[]);$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
 $('openHistory').onclick=async()=>{
+  $('studioMenu').open = false;
   try {const jobs=(await database('getAll')).sort((a,b)=>b.created-a.created);$('entries').replaceChildren();
     for(const job of jobs){const row=document.createElement('div');row.className='entry';
       const title=document.createElement('p');title.textContent=job.options.prompt;

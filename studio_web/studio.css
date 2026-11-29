@@ -205,7 +205,6 @@ textarea::placeholder { color: var(--muted); }
 .prompt-tools { gap: 5px; margin-block: 4px 0; }
 .prompt-tools button, .prompt-tools select { font-size: 13px; }
 .prompt-tools select { padding-inline: 6px; }
-#clear { margin-inline-start: auto; }
 details { margin-top: 12px; border-top: 1px solid var(--line); }
 summary { min-height: 43px; align-content: center; color: var(--muted); font-size: 14px; }
 details[open] summary { color: var(--text); }
@@ -304,3 +303,34 @@ dialog::backdrop { background: #100d0ac4; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+#budget, #studioMenu { position: relative; border: 0; margin: 0; }
+#budget summary, #studioMenu summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding-inline: 7px;
+  list-style: none;
+}
+#budget summary::-webkit-details-marker, #studioMenu summary::-webkit-details-marker { display: none; }
+#budget summary { font-size: 12px; }
+#budgetAmount { color: var(--accent); font-variant-numeric: tabular-nums; }
+#studioMenu summary { min-width: 37px; font-size: 22px; }
+.nav-popover {
+  position: absolute;
+  z-index: 5;
+  top: 100%;
+  inset-inline-end: 0;
+  min-width: 146px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #2a2521;
+  box-shadow: 0 10px 35px #09060399;
+}
+.nav-popover button { width: 100%; justify-content: flex-start; }
+.budget-popover { width: clamp(185px, 48vw, 228px); padding: 12px; }
+.budget-popover p { margin: 6px 0; }
+#resultTools .actions { margin-top: 0; }

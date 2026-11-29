@@ -21,7 +21,7 @@ DEVICE_PIN = b"Dv"
 INVITE_PATTERN = re.compile(r"[a-zA-Z0-9_-]{43}")
 
 
-def build_api(jobs, password, assets, secure=True, release=None, device_digest=None):
+def build_api(jobs, password, assets, secure=True, release=None, device_digest=None, read_budget=None):
     if not password or password.encode() == DEVICE_PIN:
         raise RuntimeError("Studio credential is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -122,6 +122,14 @@ def build_api(jobs, password, assets, secure=True, release=None, device_digest=N
     def session(request: Request):
         authorize(request)
         return {"authenticated": True}
+
+    @app.get("/v1/budget")
+    def budget(request: Request):
+        authorize(request)
+        snapshot = read_budget() if read_budget else None
+        if snapshot is None:
+            raise HTTPException(503, "יתרת Modal אינה זמינה כרגע.")
+        return snapshot
 
     @app.delete("/session")
     def logout():

@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -64,8 +65,13 @@ def run(endpoint, password, revision):
         def render(name, mode):
             started = time.monotonic()
             page.locator("#submit").evaluate("(button)=>{button.click();button.click()}")
-            page.wait_for_function("localStorage.getItem('qwen.current')")
-            job_id = page.evaluate("localStorage.getItem('qwen.current')")
+            for _ in range(20):
+                job_id = page.evaluate("() => localStorage.getItem('qwen.current')")
+                if job_id:
+                    break
+                page.wait_for_timeout(200)
+            else:
+                raise RuntimeError("The browser job ID was not saved locally")
             settings = page.evaluate(
                 "async id => (await (await import('/history.js')).database('get', id)).options", job_id)
             job_url = endpoint + "/v1/jobs/" + job_id
@@ -82,7 +88,7 @@ def run(endpoint, password, revision):
             expect(page.locator("#result")).to_be_visible(timeout=130000)
             state = device.request.get(job_url).json()
             assert state["stage"] == "done" and state["seed"] == 42 and state["count"] == 1
-            page.wait_for_function("document.querySelector('#download').href.startsWith('blob:')")
+            expect(page.locator("#download")).to_have_attribute("href", re.compile(r"^blob:"))
             output = root / f"{name}-{mode}.png"
             with page.expect_download() as event:
                 page.locator("#download").evaluate("(button)=>button.click()")

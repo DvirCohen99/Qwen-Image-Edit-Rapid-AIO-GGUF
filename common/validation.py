@@ -44,22 +44,31 @@ def validate_payload(payload):
     shapes = polygons(payload.get("selection"))
     garment = payload.get("garment_mask")
     target = payload.get("mask_target", "garment")
-    if target not in ("garment", "background"):
+    if target not in ("garment", "background", "skin"):
         raise ValueError("Invalid smart selection target")
     if "mask_target" in payload and garment is None:
         raise ValueError("A smart selection requires a mask")
     if garment is not None:
         if shapes:
             raise ValueError("Use one selection mode")
-        garment_mask(garment)
-    profile = payload.get("quality_profile", "realism" if garment is not None else "preview")
+        garment_mask(garment, kind="skin" if target == "skin" else "garment")
+    default_profile = "precision" if target == "skin" else ("realism" if garment else "preview")
+    profile = payload.get("quality_profile", default_profile)
     if profile not in ("preview", "realism", "precision"):
         raise ValueError("Invalid quality profile")
+    if target == "skin" and profile != "precision":
+        raise ValueError("Skin selection requires precision")
     if profile != "preview" and not garment:
         if not shapes or not selection_mask(primary_size, shapes)[0].getbbox():
             raise ValueError("Select a region for the chosen quality profile")
+    skin = payload.get("skin_mask")
+    if skin is not None:
+        if profile != "precision" or garment is not None:
+            raise ValueError("Skin detail requires a manual precision edit")
+        garment_mask(skin, kind="skin")
     return {
         "prompt": prompt.strip(), "images": images, "selection": shapes,
+        **({"skin_mask": skin} if skin is not None else {}),
         "quality_profile": profile,
         **({"garment_mask": garment, "mask_target": target} if garment is not None else {}),
         "negative_prompt": negative.strip() or " ",

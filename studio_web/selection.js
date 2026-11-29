@@ -3,7 +3,12 @@ const byId = id => document.getElementById(id);
 const canvas = byId('outline'), ctx = canvas.getContext('2d');
 let image = null, shapes = [], path = [], drawing = false;
 let labels, garment, overlay, maskTarget = 'garment', choosing = false, loading = false, revision = 0;
-const targetName = () => byId('smartTarget').value === 'background' ? 'רקע' : 'בגד';
+const targets = {
+  garment: {name: 'בגד', label: 'הבגד', classes: [4], selected: 'הבגד המסומן יוחלף. בדוק שהסימון מכסה את הפריט הרצוי.'},
+  background: {name: 'רקע', label: 'הרקע', classes: [0], selected: 'הרקע המסומן יוחלף. בדוק את קווי המתאר.'},
+  skin: {name: 'עור', label: 'העור', classes: [2, 3], selected: 'העור הגלוי מסומן. העריכה תשמר פרטים מהצילום המקורי.'},
+};
+const targetType = () => targets[byId('smartTarget').value];
 const notify = () => byId('stage').dispatchEvent(new Event('selectionchange'));
 function status(message = '') {
   byId('garmentStatus').textContent = message;
@@ -22,7 +27,7 @@ function paint() {
   canvas.classList.toggle('drawing', drawing || choosing);
   byId('garment').disabled = !image || drawing || loading || choosing;
   byId('smartTarget').disabled = drawing || loading || choosing;
-  byId('garment').textContent = 'זיהוי ' + targetName();
+  byId('garment').textContent = 'זיהוי ' + targetType().name;
   byId('draw').disabled = drawing || shapes.length >= 16;
   byId('undoVertex').disabled = !path.length;
   byId('closeShape').disabled = path.length < 3;
@@ -55,25 +60,24 @@ byId('garment').onclick=async()=>{
   if (!image) return;
   const request = ++revision;
   loading = true;
-  status('מזהה ' + targetName() + ' במכשיר…');
+  status('מזהה ' + targetType().name + ' במכשיר…');
   paint();
   try {
     const preview = byId('preview');
     await preview.decode();
     const detected = await recognizeGarments(preview);
     if (request !== revision) return;
-    const background = byId('smartTarget').value === 'background';
-    if (!detected.labels.includes(background ? 0 : 4)) {
-      status('לא זוהה ' + targetName() + ' באופן ברור. אפשר לסמן אזור ידנית.');
+    const target = targetType();
+    if (!target.classes.some(label => detected.labels.includes(label))) {
+      status('לא זוהה ' + targetType().name + ' באופן ברור. אפשר לסמן אזור ידנית.');
       return;
     }
     labels = detected;
     choosing = true;
-    status(background ? 'הקש על הרקע. אפשר לעבור לסימון ידני לבחירה מדויקת יותר.'
-      : 'הקש על הבגד שברצונך להחליף. אפשר לעבור לסימון ידני לבחירה מדויקת יותר.');
+    status('הקש על ' + target.label + '. אפשר לעבור לסימון ידני לבחירה מדויקת יותר.');
     byId('stage').scrollIntoView({block:'center'});
   } catch {
-    if (request === revision) status('זיהוי הבגד לא זמין כרגע. אפשר לסמן אזור ידנית.');
+    if (request === revision) status('הזיהוי לא זמין כרגע. אפשר לסמן אזור ידנית.');
   } finally {
     if (request === revision) {loading = false; paint();}
   }
@@ -90,7 +94,7 @@ canvas.onclick=async e=>{
   if (choosing) {
     const target = byId('smartTarget').value;
     const selected = selectGarment(labels, x, y, target);
-    if (!selected) {status('הקש בתוך שטח ' + (target === 'background' ? 'הרקע' : 'הבגד') + ' או עבור לסימון ידני.'); return;}
+    if (!selected) {status('הקש בתוך שטח ' + targets[target].label + ' או עבור לסימון ידני.'); return;}
     const request = ++revision;
     choosing = false;
     loading = true;
@@ -102,8 +106,7 @@ canvas.onclick=async e=>{
       garment = selected;
       maskTarget = target;
       overlay = nextOverlay;
-      status(target === 'background' ? 'הרקע המסומן יוחלף. בדוק את קווי המתאר.'
-        : 'הבגד המסומן יוחלף. בדוק שהסימון מכסה את הפריט הרצוי.');
+      status(targets[target].selected);
     } catch {
       if (request === revision) status('לא ניתן להציג את הבחירה. אפשר לסמן ידנית.');
     } finally {

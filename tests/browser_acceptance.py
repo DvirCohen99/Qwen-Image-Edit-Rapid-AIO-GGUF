@@ -1,4 +1,5 @@
 """Run against tests/mobile_fixture.py only. Set BROWSER_BIN for system Chromium."""
+import base64
 import io
 import os
 from pathlib import Path
@@ -88,6 +89,31 @@ def run():
             page.locator("#outline").click(position={"x":x,"y":y})
         page.locator("#closeShape").click()
         expect(page.locator("#vertices")).to_contain_text("1")
+        page.locator("#resetShape").click()
+        page.route("**/garment-assets/vision_bundle.mjs", lambda route: route.fulfill(
+            content_type="text/javascript",
+            body="""export const FilesetResolver = {forVisionTasks: async () => ({})};
+export const ImageSegmenter = {createFromOptions: async () => ({
+  segment() {
+    const labels = new Uint8Array(256 * 256);
+    for (let y = 100; y < 156; y++) {
+      labels.fill(2, y * 256 + 32, y * 256 + 64);
+      labels.fill(3, y * 256 + 104, y * 256 + 152);
+      labels.fill(2, y * 256 + 192, y * 256 + 224);
+    }
+    return {categoryMask: {width: 256, height: 256, getAsUint8Array: () => labels}, close() {}};
+  },
+})};"""))
+        page.locator("#smartTarget").select_option("skin")
+        page.locator("#garment").click()
+        expect(page.locator("#garmentStatus")).to_contain_text("הקש על העור")
+        canvas = page.locator("#outline")
+        box = canvas.bounding_box()
+        canvas.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
+        expect(page.locator("#garmentStatus")).to_contain_text("העור הגלוי מסומן")
+        posts = []
+        page.on("request", lambda request: posts.append(request.post_data_json)
+                if request.method == "POST" and "/v1/jobs/" in request.url else None)
         page.locator("#prompt").fill("Change red to blue")
         page.locator("#improve").click()
         expect(page.locator("#prompt")).to_have_value("Change red to blue")
@@ -107,6 +133,11 @@ def run():
         expect(page.locator("#network")).to_contain_text("אין חיבור")
         ctx.set_offline(False)
         expect(page.locator("#result")).to_be_visible(timeout=25000)
+        assert len(posts) == 1 and posts[0]["mask_target"] == "skin"
+        assert posts[0]["quality_profile"] == "precision"
+        with Image.open(io.BytesIO(base64.b64decode(posts[0]["garment_mask"]))) as encoded:
+            mask = encoded.convert("L")
+            assert [mask.getpixel((x, 128)) for x in (50, 80, 128, 175, 205)] == [255, 0, 255, 0, 255]
         expect(page.locator("#preview")).to_be_visible()
         expect(page.locator("#meta bdi")).to_have_text("96×64")
         page.locator("#processingDetails summary").click()

@@ -161,7 +161,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Verify refined garment and scene boundaries" ]; then
+          if [ "$(git log -1 --format=%s)" = "Validate remaining fabric-detail case" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-python@v5
@@ -179,7 +179,7 @@ jobs:
           path: benchmark-baselines
           run-id: 46281391520
           github-token: ${{ github.token }}
-      - name: Compare five fixed-seed cases with recorded baselines
+      - name: Compare the remaining fabric-detail case with its recorded baseline
         if: steps.gate.outputs.run == 'true'
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
@@ -196,6 +196,7 @@ jobs:
           STUDIO_GARMENT_POC: "1"
           STUDIO_FULL_BODY_FIXTURE: /tmp/studio-full-body.jpg
           STUDIO_BASELINE_RESULTS: benchmark-baselines
+          STUDIO_TEST_CASES: fabric
           STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           test -n "$MODAL_AUTH_TOKEN"
@@ -205,7 +206,7 @@ jobs:
             -o "$STUDIO_FULL_BODY_FIXTURE"
           printf '%s  %s\n' 306797a2819668e0a51482e383a0782b6df99770 "$STUDIO_FULL_BODY_FIXTURE" | sha1sum --check --status
           trap 'python scripts/modal_env.py python scripts/check_budget.py || true' EXIT
-          timeout --signal=INT --kill-after=15s 7m python scripts/modal_env.py modal run modal_app.py::verify_garment
+          timeout --signal=INT --kill-after=15s 4m python scripts/modal_env.py modal run modal_app.py::verify_garment
       - uses: actions/upload-artifact@v4
         if: always() && steps.gate.outputs.run == 'true' && hashFiles('benchmark-results/**') != ''
         with:

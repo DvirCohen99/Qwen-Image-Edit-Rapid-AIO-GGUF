@@ -142,6 +142,12 @@ function dimensions(w,h) {
   const factor=1024/Math.sqrt(w*h);
   return [w,h,...[w,h].map(n=>Math.max(16,16*Math.round(n*factor/16)))];
 }
+function sizeLabel(width, height) {
+  const label = document.createElement('bdi');
+  label.dir = 'ltr';
+  label.textContent = width + '×' + height;
+  return label;
+}
 function renderFiles() {
   selection.primary(files[0]);
   revoke(previews);previews=files.map(f=>url(f.blob));$('files').replaceChildren();
@@ -150,14 +156,19 @@ function renderFiles() {
   files.forEach((item,i)=>{
     const row=document.createElement('div');row.className='file';
     const img=new Image();img.src=previews[i];img.alt='';
-    const label=document.createElement('span');label.textContent=(i?'ייחוס '+i:'ראשית')+' · '+item.w+'×'+item.h;
+    const label=document.createElement('span');
+    label.append((i?'ייחוס '+i:'ראשית')+' · ', sizeLabel(item.w,item.h));
     const remove=document.createElement('button');remove.textContent='הסרה';remove.setAttribute('aria-label','הסרת '+label.textContent);
     remove.onclick=()=>{files.splice(i,1);renderFiles();};row.append(img,label,remove);
     const replace=document.createElement('label');replace.className='button';replace.textContent='החלפה';
     const input=document.createElement('input');input.type='file';input.accept='image/jpeg,image/png,image/webp';input.onchange=async()=>{try{if(input.files[0])files[i]=await inspect(input.files[0]);renderFiles();}catch(e){fail(e);}};
     replace.append(input);row.append(replace);$('files').append(row);
   });
-  if(files.length){const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);say('dimensions','מקור '+files[0].w+'×'+files[0].h+' · קלט '+w+'×'+h+' · פלט מתוכנן '+ow+'×'+oh);}
+  if(files.length){
+    const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);
+    $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
+      ' · פלט מתוכנן ',sizeLabel(ow,oh));
+  }
   else say('dimensions','התמונה הראשונה היא המקור. אפשר לצרף עד שתי תמונות ייחוס.');
   hide('referenceNote',files.length<2);
 }
@@ -252,7 +263,13 @@ async function showResult(job){
 }
 function resetCompare(){hide('before');hide('slideLabel');$('viewer').classList.remove('side','zoom');$('before').style.clipPath='';}
 function select(i) {
-  index=i;resetCompare();$('after').onload=()=>{say('meta',$('after').naturalWidth+'×'+$('after').naturalHeight+' · PNG · '+displayed.seconds+' שנ׳ · Seed '+displayed.seed);};
+  index=i;resetCompare();
+  const result = $('after');
+  result.onload=()=>{
+    const {naturalWidth: width, naturalHeight: height} = result;
+    $('viewer').style.setProperty('--result-ratio', String(width / height));
+    $('meta').replaceChildren(sizeLabel(width,height),' · PNG · '+displayed.seconds+' שנ׳ · Seed '+displayed.seed);
+  };
   $('after').src=resultUrls[i];$('before').src=resultUrls.at(-1);$('download').href=resultUrls[i];
   [...$('switcher').children].forEach((b,n)=>b.setAttribute('aria-pressed',String(n===i)));
   hide('share',!navigator.canShare?.({files:[new File([displayed.outputs[i]],'qwen-edit.png',{type:'image/png'})]}));

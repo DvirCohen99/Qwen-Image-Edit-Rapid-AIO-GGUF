@@ -45,7 +45,7 @@ def run():
                 assert box and box["x"]>=0 and box["x"]+box["width"]<=width+1,(width,selector,box)
         page.set_viewport_size({"width":390,"height":844})
         page.locator("#pick").set_input_files({"name":"test.png","mimeType":"image/png","buffer":stream.getvalue()})
-        expect(page.locator("#dimensions")).to_contain_text("1248×832")
+        expect(page.locator("#dimensions bdi").last).to_have_text("1248×832")
         page.locator("#area summary").click()
         page.locator("#draw").click()
         for x,y in [(30,25),(85,24),(70,80)]:
@@ -74,6 +74,8 @@ def run():
         ctx.set_offline(False)
         expect(page.locator("#result")).to_be_visible(timeout=25000)
         expect(page.locator("#preview")).to_be_visible()
+        expect(page.locator("#meta bdi")).to_have_text("96×64")
+        assert page.locator("#viewer").bounding_box()["height"] < 300
         if screenshot_dir:
             page.locator("#result").screenshot(path=str(Path(screenshot_dir) / "result.png"))
         for width in (320,360,390,430,768,1440):

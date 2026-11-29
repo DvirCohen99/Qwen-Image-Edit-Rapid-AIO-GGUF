@@ -117,6 +117,20 @@ input:not([type=file],[type=checkbox],[type=range]), textarea {
 }
 #boot .loading-lens { margin-inline: auto; }
 #status { position: relative; overflow: hidden; }
+#viewer:not(:fullscreen):not(.expanded) {
+  height: auto;
+  aspect-ratio: var(--result-ratio, 1.5);
+  min-height: 164px;
+  max-height: min(64svh, 640px);
+}
+#viewer.side:not(:fullscreen):not(.expanded) {
+  height: auto;
+  aspect-ratio: calc(2 * var(--result-ratio, 1.5));
+}
+#viewer.zoom:not(:fullscreen):not(.expanded) {
+  height: min(64svh, 640px);
+  aspect-ratio: auto;
+}
 #status[data-phase=working]::before {
   position: absolute;
   inset: 0 0 auto;
@@ -205,7 +219,7 @@ input:not([type=file],[type=checkbox],[type=range]), textarea {
 @media (max-width:730px) {
   .card, #login, dialog { border-radius: 20px; }
   #timeline li { font-size: .75rem; }
-  #viewer.side { height: clamp(170px, 64vw, 315px); }
+
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

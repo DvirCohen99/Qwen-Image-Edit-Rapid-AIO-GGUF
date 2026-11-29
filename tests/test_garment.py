@@ -172,3 +172,66 @@ class GarmentTest(unittest.TestCase):
         result, count = match_revealed_skin(original, output, selected, no_skin, selected, 42)
         self.assertIs(result, output)
         self.assertEqual(count, 0)
+
+    def test_standard_edit_matches_generated_skin_without_a_clothing_request(self):
+        from common.imgcodec import b64_to_pil
+        from common.skin_match import refine_result_skin
+
+        size = (96, 72)
+        original = Image.new("RGB", size, (39, 61, 91))
+        source_mask = Image.new("L", size)
+        ImageDraw.Draw(source_mask).rectangle((8, 10, 36, 62), fill=255)
+        for y in range(10, 63):
+            for x in range(8, 37):
+                detail = 6 if (x + y) % 2 else -6
+                original.putpixel((x, y), (173 + detail, 126 + detail, 103 + detail))
+
+        # A framing or pose edit can move the skin away from its original pixels.
+        edited = Image.new("RGB", size, (38, 60, 88))
+        skin = (55, 10, 86, 62)
+        ImageDraw.Draw(edited).rectangle(skin, fill=(173, 138, 133))
+        result_mask = Image.new("L", size)
+        ImageDraw.Draw(result_mask).rectangle(skin, fill=255)
+        kinds = iter((source_mask, result_mask))
+        result = {"images": [pil_to_b64(edited)], "metrics": {}}
+        refine_result_skin({"images": [pil_to_b64(original)], "prompt": "Change the camera framing",
+                            "quality_profile": "preview", "seed": 42}, result, segment=lambda _: next(kinds))
+        adjusted = b64_to_pil(result["images"][0], output=True)
+        stats = result["metrics"]["skin_texture_pixels"][0]
+        self.assertGreater(stats["matched"], 1000)
+        self.assertEqual(stats["preserved"], 0)
+        changed = ImageChops.difference(edited, adjusted)
+        self.assertIsNone(ImageChops.multiply(changed, ImageChops.invert(result_mask).convert("RGB")).getbbox())
+
+    def test_generated_skin_uses_its_own_detail_when_source_contains_no_skin(self):
+        from common.skin_match import refine_skin
+
+        size = (96, 72)
+        original = Image.new("RGB", size, (34, 68, 100))
+        edited = original.copy()
+        result_skin = Image.new("L", size)
+        ImageDraw.Draw(result_skin).rectangle((25, 12, 74, 64), fill=255)
+        for y in range(12, 65):
+            for x in range(25, 75):
+                luma = 4 if (x + y) % 2 else -4
+                edited.putpixel((x, y), (179 + luma, 135 + luma, 116 + luma))
+        selected = Image.new("L", size)
+        ImageDraw.Draw(selected).rectangle((35, 15, 65, 57), fill=255)
+        output, stats = refine_skin(original, edited, selected, Image.new("L", size), result_skin, 1)
+        self.assertGreater(stats["enhanced"], 1000)
+        self.assertEqual(stats["matched"], 0)
+        changed = ImageChops.difference(edited, output)
+        self.assertIsNone(ImageChops.multiply(changed, ImageChops.invert(selected).convert("RGB")).getbbox())
+
+    def test_unmodified_skin_pixels_are_kept_when_only_background_changes(self):
+        from common.skin_match import refine_skin
+
+        original = Image.new("RGB", (64, 64), (22, 28, 38))
+        skin = Image.new("L", original.size)
+        ImageDraw.Draw(skin).rectangle((22, 9, 43, 46), fill=255)
+        original.paste((145, 109, 93), mask=skin)
+        output = Image.new("RGB", original.size, (61, 51, 38))
+        output.paste(original, mask=skin)
+        refined, stats = refine_skin(original, output, Image.new("L", original.size, 255), skin, skin, 42)
+        self.assertIs(refined, output)
+        self.assertEqual(stats, {"preserved": 0, "matched": 0, "enhanced": 0})

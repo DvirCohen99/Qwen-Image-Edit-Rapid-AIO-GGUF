@@ -1,8 +1,12 @@
-"""Match newly visible skin to the original photograph after a wardrobe edit."""
+"""Preserve and match photographic skin detail in every image edit."""
 from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageChops, ImageFilter
+
+from common.garment import garment_mask, restore_skin_texture
+from common.imgcodec import b64_to_pil, pil_to_b64
+from common.selection import selection_mask
 
 MODEL = "/opt/studio-garments/garment.tflite"
 
@@ -29,10 +33,101 @@ def visible_skin(image):
     return Image.fromarray(mask).resize(image.size, Image.Resampling.NEAREST)
 
 
-def match_revealed_skin(original, output, selected, source_skin, result_skin, seed):
+def refine_result_skin(payload, result, *, segment=visible_skin):
+    """Refine the published PNGs regardless of prompt, profile, or selection mode."""
+    original = b64_to_pil(payload["images"][0])
+    selected = payload.get("garment_mask")
+    target = payload.get("mask_target")
+    smart_mask = garment_mask(selected, kind="skin" if target == "skin" else "garment") if selected else None
+    if target == "skin" and smart_mask is not None:
+        source_skin = smart_mask.resize(original.size, Image.Resampling.NEAREST)
+    elif payload.get("skin_mask"):
+        source_skin = garment_mask(payload["skin_mask"], kind="skin").resize(original.size, Image.Resampling.NEAREST)
+    else:
+        source_skin = segment(original)
+    regions = payload.get("selection")
+    summaries = []
+    published = []
+    for index, encoded in enumerate(result["images"]):
+        edited = b64_to_pil(encoded, output=True).convert("RGB")
+        result_skin = segment(edited)
+        if smart_mask is not None:
+            edit_mask = smart_mask.resize(edited.size, Image.Resampling.NEAREST)
+        elif regions:
+            edit_mask = selection_mask(edited.size, regions)[0]
+        else:
+            edit_mask = Image.new("L", edited.size, 255)
+        comparable = original.resize(edited.size, Image.Resampling.LANCZOS)
+        source_mask = source_skin.resize(edited.size, Image.Resampling.NEAREST)
+        output, summary = refine_skin(comparable, edited, edit_mask, source_mask, result_skin,
+                                      int(payload.get("seed") or 0) + index)
+        published.append(pil_to_b64(output) if any(summary.values()) else encoded)
+        summaries.append(summary)
+    result["images"] = published
+    result["metrics"]["skin_texture"] = any(s["preserved"] for s in summaries)
+    result["metrics"]["revealed_skin_pixels"] = [s["matched"] for s in summaries]
+    result["metrics"]["skin_texture_pixels"] = summaries
+
+
+def refine_skin(original, output, selected, source_skin, result_skin, seed):
+    """Use matching original skin when aligned and nearby source skin otherwise."""
+    stats = {"preserved": 0, "matched": 0, "enhanced": 0}
+    common = ImageChops.multiply(source_skin, result_skin)
+    combined = ImageChops.lighter(source_skin, result_skin)
+    same_layout = common.histogram()[255] >= .55 * max(1, combined.histogram()[255])
+
+    differences = ImageChops.difference(original, output).split()
+    change = ImageChops.lighter(ImageChops.lighter(*differences[:2]), differences[2])
+    # A composited source pixel can remain identical inside the selection, too.
+    changed = change.point([0, 0] + [255] * 254)
+    editable = ImageChops.multiply(selected, changed).point([0] * 128 + [255] * 128)
+    if same_layout:
+        retained = ImageChops.multiply(editable, common)
+        box = retained.getbbox()
+        if box:
+            patch = output.crop(box)
+            revised = restore_skin_texture(original.crop(box), patch, retained.crop(box))
+            if ImageChops.difference(revised, patch).getbbox():
+                output = output.copy()
+                output.paste(revised, box)
+                stats["preserved"] = retained.histogram()[255]
+
+    if source_skin.getbbox():
+        output, stats["matched"] = match_revealed_skin(
+            original, output, editable, source_skin, result_skin, seed, registered=same_layout)
+    if not stats["preserved"] and not stats["matched"]:
+        # If matching was unavailable, use only detail already in the generated skin.
+        output, stats["enhanced"] = enhance_generated_detail(output, ImageChops.multiply(editable, result_skin))
+    return output, stats
+
+
+def enhance_generated_detail(output, mask):
+    box = mask.getbbox()
+    if not box:
+        return output, 0
+    patch = output.crop(box)
+    local = mask.crop(box)
+    luma = patch.convert("L")
+    detail = _fine_detail(luma)
+    # Moderate detail only, leaving large edges and high-contrast features alone.
+    delta = np.where(np.abs(detail) <= 10, np.clip(detail * .36, -3, 3), 0)
+    offset = Image.fromarray(np.rint(delta + 128).astype(np.uint8))
+    changed = ImageChops.add(patch, Image.merge("RGB", (offset, offset, offset)), offset=-128)
+    alpha = ImageChops.multiply(local, local.filter(ImageFilter.MinFilter(3))
+                                .filter(ImageFilter.GaussianBlur(1.2)))
+    changed = Image.composite(changed, patch, alpha)
+    if not ImageChops.difference(changed, patch).getbbox():
+        return output, 0
+    result = output.copy()
+    result.paste(changed, box)
+    return result, local.histogram()[255]
+
+
+def match_revealed_skin(original, output, selected, source_skin, result_skin, seed, *, registered=True):
     """Match chroma and fine-detail strength without changing the model's shading."""
     new_skin = ImageChops.multiply(selected, result_skin)
-    new_skin = ImageChops.multiply(new_skin, ImageChops.invert(source_skin))
+    if registered:
+        new_skin = ImageChops.multiply(new_skin, ImageChops.invert(source_skin))
     box = new_skin.getbbox()
     if not box or new_skin.histogram()[255] < 36:
         return output, 0
@@ -58,6 +153,9 @@ def match_revealed_skin(original, output, selected, source_skin, result_skin, se
     if np.count_nonzero(interior) < 36:
         return output, 0
     chroma_shift = np.median(donor_color[:, 1:], axis=0) - np.median(result[interior, 1:], axis=0)
+    # A deliberate or substantial color transformation should retain its palette.
+    if np.max(np.abs(chroma_shift)) > 32:
+        chroma_shift[:] = 0
     result[..., 1:] += np.clip(chroma_shift * .65, -8, 8)
 
     source_luma = source_color.getchannel("Y")

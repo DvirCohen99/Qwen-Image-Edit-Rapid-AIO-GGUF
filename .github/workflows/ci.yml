@@ -17,22 +17,33 @@ jobs:
       - run: python -m unittest discover -s tests -v
 
   skin-runtime:
-    if: github.event_name == 'pull_request' && github.head_ref == 'studio/skin-texture'
+    if: github.event_name == 'pull_request' && github.head_ref == 'studio/skin-all-edits'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install mediapipe==0.10.32 scikit-image==0.25.2 pillow
-      - name: Verify skin segmentation on CPU
+      - uses: actions/download-artifact@v4
+        with:
+          name: garment-realism-evidence
+          path: prior-portrait
+          run-id: 46281391520
+          github-token: ${{ github.token }}
+      - name: Verify skin segmentation and replay a recorded full-image edit on CPU
         run: |
           curl -fsSL --retry 2 --max-time 60 \
             https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite \
             -o /tmp/studio-skin.tflite
           echo 'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0  /tmp/studio-skin.tflite' | sha256sum -c
           python - <<'PYTHON'
-          from PIL import Image
+          from pathlib import Path
+          from PIL import Image, ImageChops
+          from common.imgcodec import b64_to_pil, pil_to_b64
           from skimage import data
           from common import skin_match
 
@@ -44,7 +55,37 @@ jobs:
           assert mask.getpixel((149, 337)) == 0, "The jacket must remain classified separately"
           assert mask.getpixel((478, 169)) == 0, "The background must remain unselected"
           print("CPU skin segmenter separated skin, clothing and background")
+
+          fixture = Path("prior-portrait")
+          source = Image.open(fixture / "low-light-original.png").convert("RGB")
+          recorded = Image.open(fixture / "low-light-baseline.png").convert("RGB")
+          result = {"images": [pil_to_b64(recorded)], "metrics": {}}
+          skin_match.refine_result_skin({
+              "images": [pil_to_b64(source)], "prompt": "Lift the shadows on the person's face slightly",
+              "quality_profile": "preview", "seed": 42,
+          }, result)
+          adjusted = b64_to_pil(result["images"][0], output=True)
+          assert adjusted.size == recorded.size
+          assert result["metrics"]["skin_texture_pixels"][0]["preserved"] > 0
+          delta = ImageChops.difference(recorded, adjusted)
+          protected = ImageChops.invert(skin_match.visible_skin(recorded)).convert("RGB")
+          assert delta.getbbox() and ImageChops.multiply(delta, protected).getbbox() is None
+          print("Preview / no mask:", result["metrics"]["skin_texture_pixels"])
+          evidence = Path("skin-evidence")
+          evidence.mkdir(exist_ok=True)
+          box = (350, 125, 580, 360)
+          strip = Image.new("RGB", (720, 240))
+          for i, image in enumerate((source.resize(recorded.size, Image.Resampling.LANCZOS), recorded, adjusted)):
+              strip.paste(image.crop(box).resize((240, 240), Image.Resampling.LANCZOS), (240 * i, 0))
+          strip.save(evidence / "source-model-refined.jpg", quality=94)
+          adjusted.save(evidence / "refined-preview.png")
           PYTHON
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-image-skin-replay
+          path: skin-evidence
+          retention-days: 7
 
   allowance:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'hardening/stability-phase-1'

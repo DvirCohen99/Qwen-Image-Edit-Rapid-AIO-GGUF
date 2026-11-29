@@ -14,21 +14,22 @@ GARMENT_GUIDANCE = (
 )
 
 
-def garment_mask(encoded):
+def garment_mask(encoded, *, kind="garment"):
     if not isinstance(encoded, str) or not encoded or len(encoded) > MAX_MASK_BYTES:
-        raise ValueError("Invalid garment mask")
+        raise ValueError(f"Invalid {kind} mask")
     try:
         data = base64.b64decode(encoded, validate=True)
         with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
             if image.size != (MASK_SIDE, MASK_SIDE) or image.n_frames != 1:
-                raise ValueError("Invalid garment mask dimensions")
+                raise ValueError(f"Invalid {kind} mask dimensions")
             mask = image.convert("L").point([0] * 128 + [255] * 128)
     except (binascii.Error, OSError, Image.DecompressionBombError) as exc:
-        raise ValueError("Invalid garment mask") from exc
+        raise ValueError(f"Invalid {kind} mask") from exc
 
     coverage = mask.histogram()[255]
-    if not 24 <= coverage <= MASK_SIDE * MASK_SIDE * .9:
-        raise ValueError("Select a visible garment area")
+    coverage_limit = 1 if kind == "skin" else .9
+    if not 24 <= coverage <= MASK_SIDE * MASK_SIDE * coverage_limit:
+        raise ValueError(f"Select a visible {kind} area")
     return mask
 
 
@@ -50,7 +51,8 @@ def prepare_garment(image, mask):
     return box, image.crop(box), native.crop(box)
 
 
-def composite_garment(original, rendered, box, mask, *, target="garment", preserve_texture=False):
+def composite_garment(original, rendered, box, mask, *, target="garment",
+                      preserve_texture=False, skin_mask=None):
     """Blend inward while keeping every pixel outside the mask identical."""
     # An outlined area crosses surfaces, so it needs a wider interior transition.
     # A classified garment edge follows a seam and needs a much narrower one.
@@ -69,7 +71,11 @@ def composite_garment(original, rendered, box, mask, *, target="garment", preser
         )
         alpha = Image.composite(mask, alpha, color_change)
     if preserve_texture:
-        patch = restore_texture(source, patch)
+        texture = restore_texture(source, patch)
+        if skin_mask is not None:
+            # Keep the standard material restoration on everything except detected skin.
+            texture = Image.composite(restore_skin_texture(source, patch, skin_mask), texture, skin_mask)
+        patch = texture
     result = original.copy()
     result.paste(patch, box, alpha)
     return result
@@ -97,6 +103,54 @@ def restore_texture(source, rendered):
     return Image.composite(restored, rendered, ImageChops.difference(luma, new_luma).point(
         [0] + [255] * 255
     ))
+
+
+def restore_skin_texture(source, rendered, skin_mask):
+    """Reconstruct missing luminance detail from corresponding original skin.
+
+    Estimate the model's lighting separately from the source's fine local contrast.
+    Exclude mask borders, strong structural/chroma changes, and clipping.
+    """
+    source_y, source_cb, source_cr = source.convert("YCbCr").split()
+    target_y, target_cb, target_cr = rendered.convert("YCbCr").split()
+    source_soft, target_soft = (image.filter(ImageFilter.GaussianBlur(1.45))
+                                for image in (source_y, target_y))
+    source_base, target_base = (image.filter(ImageFilter.GaussianBlur(3.6))
+                                for image in (source_y, target_y))
+
+    # Only restore detail missing from the generated version. A tone shift cancels
+    # out in each band, so a normal lighting adjustment can retain real pores.
+    fine = _detail_delta(source_y, source_soft, target_y, target_soft, .85, 11)
+    middle = _detail_delta(source_soft, source_base, target_soft, target_base, .48, 7)
+    correction = ImageChops.add(fine, middle, offset=-128).point(
+        [max(114, min(142, n)) for n in range(256)]
+    )
+
+    structure = ImageChops.difference(
+        ImageChops.subtract(source_base, source_y.filter(ImageFilter.GaussianBlur(9)), offset=128),
+        ImageChops.subtract(target_base, target_y.filter(ImageFilter.GaussianBlur(9)), offset=128),
+    )
+    chroma = ImageChops.lighter(ImageChops.difference(source_cb, target_cb),
+                               ImageChops.difference(source_cr, target_cr))
+    reliability = ImageChops.lighter(structure.point(lambda n: min(255, n * 2)), chroma)
+    weight = reliability.point([max(0, min(255, (24 - n) * 16)) for n in range(256)])
+    # Avoid lifting deep source noise or clipping already bright output channels.
+    native_exposure = source_y.point([max(0, min(255, (n - 12) * 10)) for n in range(256)])
+    headroom = target_y.point([max(0, min(255, min(n - 8, 249 - n) * 12)) for n in range(256)])
+    interior = ImageChops.multiply(skin_mask, skin_mask.filter(ImageFilter.MinFilter(3))
+                                   .filter(ImageFilter.GaussianBlur(1)))
+    weight = ImageChops.multiply(ImageChops.multiply(weight, interior),
+                                  ImageChops.multiply(headroom, native_exposure))
+    delta = Image.composite(correction, Image.new("L", rendered.size, 128), weight)
+    return ImageChops.add(rendered, Image.merge("RGB", (delta, delta, delta)), offset=-128)
+
+
+def _detail_delta(source, source_base, target, target_base, amount, limit):
+    source_detail = ImageChops.subtract(source, source_base, offset=128)
+    target_detail = ImageChops.subtract(target, target_base, offset=128)
+    return ImageChops.subtract(source_detail, target_detail, offset=128).point(
+        [128 + max(-limit, min(limit, round((n - 128) * amount))) for n in range(256)]
+    )
 
 
 def inspect_local_edit(original, edited, box, mask):

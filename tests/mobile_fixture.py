@@ -6,6 +6,7 @@ import time
 import os
 import threading
 from PIL import Image
+from fastapi.responses import Response
 from common.imgcodec import pil_to_b64
 from common.studio_api import build_api
 from common.studio_jobs import StudioJobs
@@ -50,3 +51,19 @@ app = build_api(StudioJobs(records,spawn,lambda k:outputs[k]), "fixture-only",
 @app.get("/fixture/count/calls")
 def count_calls():
     return len(calls)
+
+
+@app.get("/garment-assets/vision_bundle.mjs")
+def test_skin_module():
+    return Response("""export const FilesetResolver = {forVisionTasks: async () => ({})};
+export const ImageSegmenter = {createFromOptions: async () => ({
+  segment() {
+    const labels = new Uint8Array(256 * 256);
+    for (let y = 100; y < 156; y++) {
+      labels.fill(2, y * 256 + 32, y * 256 + 64);
+      labels.fill(3, y * 256 + 104, y * 256 + 152);
+      labels.fill(2, y * 256 + 192, y * 256 + 224);
+    }
+    return {categoryMask: {width: 256, height: 256, getAsUint8Array: () => labels}, close() {}};
+  },
+})};""", media_type="text/javascript")

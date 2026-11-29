@@ -74,3 +74,101 @@ class GarmentTest(unittest.TestCase):
         mask = Image.new("L", source.size, 255)
         report = inspect_local_edit(source, source.copy(), (0, 0, 32, 32), mask)
         self.assertEqual(report["warning"], "weak_edit")
+
+    def test_source_skin_detail_survives_a_large_lighting_change(self):
+        from PIL import ImageFilter, ImageStat
+        from common.garment import restore_skin_texture, restore_texture
+
+        for base in ((65, 44, 37), (127, 86, 68), (192, 150, 128)):
+            with self.subTest(skin_tone=base):
+                original = Image.new("RGB", (64, 64))
+                original.putdata([
+                    tuple(value + (7 if (x + y * 3) % 7 < 3 else -5) for value in base)
+                    for y in range(64) for x in range(64)
+                ])
+                smooth = original.filter(ImageFilter.GaussianBlur(2.5))
+                relit = ImageChops.add(smooth, Image.new("RGB", smooth.size, (28, 28, 28)))
+                skin = Image.new("L", original.size)
+                ImageDraw.Draw(skin).rectangle((8, 8, 55, 55), fill=255)
+                restored = restore_skin_texture(original, relit, skin)
+                # The legacy RGB-similarity gate did nothing despite corresponding skin.
+                self.assertEqual(restore_texture(original, relit).tobytes(), relit.tobytes())
+                changed = ImageChops.difference(restored, relit)
+                self.assertIsNone(ImageChops.multiply(changed, ImageChops.invert(skin).convert("RGB")).getbbox())
+                focus = (16, 16, 48, 48)
+                self.assertGreater(ImageStat.Stat(restored.crop(focus).convert("L")).stddev[0], 3)
+                new_mean = ImageStat.Stat(restored.crop(focus).convert("L")).mean[0]
+                intended_mean = ImageStat.Stat(relit.crop(focus).convert("L")).mean[0]
+                self.assertLess(abs(new_mean - intended_mean), 1)
+
+    def test_skin_mode_and_manual_skin_mask_validate_before_gpu(self):
+        full = Image.new("L", (256, 256), 255)
+        body = {"images": [pil_to_b64(Image.new("RGB", (320, 240), "maroon"))],
+                "prompt": "Adjust the light",
+                "garment_mask": pil_to_b64(full), "mask_target": "skin"}
+        self.assertEqual(validate_payload(body)["quality_profile"], "precision")
+        with self.assertRaises(ValueError):
+            validate_payload({**body, "quality_profile": "preview"})
+        manual = {"images": body["images"], "prompt": body["prompt"],
+                  "selection": [[[.1, .1], [.9, .1], [.9, .9], [.1, .9]]],
+                  "quality_profile": "precision", "skin_mask": pil_to_b64(full)}
+        self.assertEqual(validate_payload(manual)["skin_mask"], manual["skin_mask"])
+        with self.assertRaises(ValueError):
+            validate_payload({**manual, "quality_profile": "preview"})
+
+    def test_skin_restoration_ignores_a_replaced_material(self):
+        from common.garment import restore_skin_texture
+
+        source = Image.new("RGB", (32, 32), (170, 117, 98))
+        ImageDraw.Draw(source).ellipse((8, 8, 22, 22), fill=(140, 94, 79))
+        replacement = Image.new("RGB", source.size, (18, 53, 150))
+        protected = Image.new("L", source.size, 255)
+        self.assertEqual(restore_skin_texture(source, replacement, protected).tobytes(),
+                         replacement.tobytes())
+
+    def test_revealed_skin_matches_photo_without_touching_original_skin_or_fabric(self):
+        from PIL import ImageStat
+        from common.skin_match import match_revealed_skin
+
+        size = (96, 72)
+        old_skin = Image.new("L", size)
+        ImageDraw.Draw(old_skin).rectangle((3, 10, 28, 57), fill=255)
+        selected = Image.new("L", size)
+        ImageDraw.Draw(selected).rectangle((26, 3, 90, 66), fill=255)
+        new_region = (42, 15, 83, 59)
+        new_skin = old_skin.copy()
+        ImageDraw.Draw(new_skin).rectangle(new_region, fill=255)
+        original = Image.new("RGB", size, (28, 60, 98))
+        for y in range(10, 58):
+            for x in range(3, 29):
+                delta = 6 if (x * 5 + y * 3) % 8 < 4 else -6
+                original.putpixel((x, y), (172 + delta, 120 + delta, 99 + delta))
+        generated = original.copy()
+        ImageDraw.Draw(generated).rectangle(new_region, fill=(190, 146, 143))
+
+        matched, area = match_revealed_skin(original, generated, selected, old_skin, new_skin, 42)
+        repeat, _ = match_revealed_skin(original, generated, selected, old_skin, new_skin, 42)
+        self.assertGreater(area, 1500)
+        self.assertEqual(matched.tobytes(), repeat.tobytes())
+        changed = ImageChops.difference(matched, generated)
+        editable = ImageChops.multiply(new_skin, ImageChops.invert(old_skin))
+        self.assertIsNone(ImageChops.multiply(changed, ImageChops.invert(editable).convert("RGB")).getbbox())
+        skin = (48, 22, 77, 53)
+        before = ImageStat.Stat(generated.crop(skin).convert("YCbCr"))
+        after = ImageStat.Stat(matched.crop(skin).convert("YCbCr"))
+        ref = ImageStat.Stat(original.crop((8, 16, 20, 50)).convert("YCbCr"))
+        self.assertLess(sum(abs(x-y) for x, y in zip(after.mean[1:], ref.mean[1:])),
+                        sum(abs(x-y) for x, y in zip(before.mean[1:], ref.mean[1:])))
+        self.assertLess(abs(after.mean[0] - before.mean[0]), 2)
+        self.assertGreater(after.stddev[0], 1)
+
+    def test_skin_matching_requires_a_source_skin_reference(self):
+        from common.skin_match import match_revealed_skin
+
+        original = Image.new("RGB", (64, 64), (153, 109, 86))
+        output = Image.new("RGB", original.size, (160, 115, 96))
+        selected = Image.new("L", original.size, 255)
+        no_skin = Image.new("L", original.size)
+        result, count = match_revealed_skin(original, output, selected, no_skin, selected, 42)
+        self.assertIs(result, output)
+        self.assertEqual(count, 0)

@@ -1,6 +1,6 @@
 import {database} from './history.js';
 import {selection} from './selection.js';
-import {assessPose} from './garment.js';
+import {assessPose, sourceSkinMask} from './garment.js';
 const $ = id => document.getElementById(id);
 const hide = (id, hidden = true) => { $(id).hidden = hidden; };
 const say = (id, message) => { if ($(id).textContent !== (message || '')) $(id).textContent = message || ''; };
@@ -276,7 +276,8 @@ function options() {
     $('area').open = true;
     throw new Error('למצב האיכות שנבחר יש לזהות בגד או לסמן אזור.');
   }
-  const quality_profile = selected.garment_mask && configured === 'preview' ? 'realism' : configured;
+  const quality_profile = selected.mask_target === 'skin' ? 'precision'
+    : selected.garment_mask && configured === 'preview' ? 'realism' : configured;
   return {...selected, quality_profile, prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
 }
 function encode(blob) {return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=()=>rej(new Error('קריאת קובץ נכשלה'));r.readAsDataURL(blob);});}
@@ -303,10 +304,20 @@ async function submit() {
     if(!$('prompt').value.trim()){$('prompt').focus(); throw new Error('יש לכתוב הוראת עריכה.');}
     if(!$('permission').checked){$('permission').focus(); throw new Error('יש לאשר את השימוש בתמונות לפני השליחה.');}
     const settings=options();
-    lock(true);const job={id:crypto.randomUUID().replaceAll('-',''),created:Date.now(),files:[...files],options:settings,status:'pending'};
+    lock(true);
+    const job={id:crypto.randomUUID().replaceAll('-',''),created:Date.now(),files:[...files],options:settings,status:'pending'};
+    hide('result');beginStatus(job.created);reveal('status');
+    if (settings.quality_profile === 'precision' && !settings.garment_mask) {
+      stage('מזהה עור לשימור המרקם המקורי', undefined, undefined, 'upload');
+      const mask = await sourceSkinMask(job.files[0].blob).catch(() => null);
+      if (mask) settings.skin_mask = mask;
+    }
     await database('put',job); localStorage.setItem(idKey,job.id);current=job;
-    hide('result');beginStatus(job.created);reveal('status'); await transmit();
-  } catch(e){if(!current || current.status!=='pending')lock(false);fail(e);}finally{activeSubmit=false;}
+    await transmit();
+  } catch(e){
+    if(!current || current.status!=='pending'){stopTimer();hide('status');lock(false);}
+    fail(e);
+  }finally{activeSubmit=false;}
 }
 $('submit').onclick=submit;
 async function terminal(status,message) {

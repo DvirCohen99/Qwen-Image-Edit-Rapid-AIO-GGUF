@@ -1,5 +1,6 @@
 const side = 256;
 const clothes = 4;
+const isSkin = label => label === 2 || label === 3;
 const assets = '/garment-assets';
 let loading, positioning;
 
@@ -43,6 +44,7 @@ export function selectGarment({labels, pixels}, x, y, target) {
     if (labels[start] !== 0) return null;
     return encodeMask(labels.map(label => label === 0 ? 1 : 0));
   }
+  if (target === 'skin') return isSkin(labels[start]) ? skinRaster(labels) : null;
   if (labels[start] !== clothes) return null;
 
   const selected = new Uint8Array(labels.length);
@@ -89,9 +91,26 @@ export function selectGarment({labels, pixels}, x, y, target) {
   return encodeMask(selected);
 }
 
-function encodeMask(selected) {
+export async function sourceSkinMask(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const {labels} = await recognizeGarments(image);
+    return skinRaster(labels);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function skinRaster(labels) {
+  return encodeMask(labels.map(label => isSkin(label) ? 1 : 0), 1);
+}
+
+function encodeMask(selected, maxCoverage = .9) {
   const size = selected.reduce((total, pixel) => total + pixel, 0);
-  if (size < 24 || size > selected.length * .9) return null;
+  if (size < 24 || size > selected.length * maxCoverage) return null;
   const mask = document.createElement('canvas');
   mask.width = mask.height = side;
   const context = mask.getContext('2d');

@@ -71,14 +71,29 @@ gpu_image = (
     .add_local_python_source("common")
 )
 
-web_image = (
+studio_assets = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("fastapi[standard]", "pillow")
     .apt_install("ca-certificates", "curl")
     .add_local_file("scripts/fetch_garment_assets.sh", "/tmp/fetch_garment_assets.sh", copy=True)
     .run_commands("bash /tmp/fetch_garment_assets.sh /opt/studio-garments")
-    .env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local")})
+)
+
+web_image = (
+    studio_assets.env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local")})
     .add_local_dir("studio_web", remote_path="/studio_web")
+    .add_local_python_source("common")
+)
+
+job_image = (
+    studio_assets.apt_install("libgl1", "libglib2.0-0", "libportaudio2")
+    .pip_install("mediapipe==0.10.32")
+    .run_commands(
+        "python -c 'from mediapipe.tasks.python import BaseOptions, vision; "
+        "options = vision.ImageSegmenterOptions(base_options=BaseOptions("
+        "model_asset_path=\"/opt/studio-garments/garment.tflite\")); "
+        "vision.ImageSegmenter.create_from_options(options).close()'"
+    )
     .add_local_python_source("common")
 )
 
@@ -148,7 +163,8 @@ class Model:
             from common.garment import GARMENT_GUIDANCE, garment_mask, prepare_garment
             from common.selection import selection_mask
 
-            raster = garment_mask(garment) if garment else selection_mask(original.size, payload["selection"])[0]
+            raster = (garment_mask(garment, kind="skin" if target == "skin" else "garment")
+                      if garment else selection_mask(original.size, payload["selection"])[0])
             box, images[0], mask = prepare_garment(original, raster)
             hints = {"quality_profile": profile, "roi_size": list(images[0].size)}
             if target == "garment":
@@ -166,9 +182,19 @@ class Model:
         )
         report(key, "saving")
         if local:
-            from common.garment import composite_garment, inspect_local_edit
+            from PIL import Image
+            from common.garment import composite_garment, garment_mask, inspect_local_edit
+
+            skin = payload.get("skin_mask")
+            if target == "skin":
+                skin = mask
+            elif skin and target == "manual" and profile == "precision":
+                skin = garment_mask(skin, kind="skin").resize(original.size, Image.Resampling.NEAREST).crop(box)
+            else:
+                skin = None
+            hints["skin_texture"] = bool(skin is not None and skin.getbbox())
             outputs = [composite_garment(original, img, box, mask, target=target,
-                                         preserve_texture=profile == "precision")
+                                         preserve_texture=profile == "precision", skin_mask=skin)
                        for img in outputs]
             hints["reviews"] = [inspect_local_edit(original, img, box, mask) for img in outputs]
         elif payload.get("selection"):
@@ -224,7 +250,8 @@ def _validated(payload: dict) -> dict:
     return validate_payload(payload)
 
 
-@app.function(image=web_image, max_containers=1, min_containers=0, retries=0, timeout=1500)
+@app.function(image=job_image, max_containers=1, min_containers=0, retries=0,
+              cpu=0.5, memory=1024, timeout=1500)
 def process_job(payload: dict, key: str):
     # Cancel and start race on a single durable atomic insert, before GPU allocation.
     if not records.put("decision/" + key, "run", skip_if_exists=True):
@@ -235,6 +262,8 @@ def process_job(payload: dict, key: str):
     start = time.monotonic()
     try:
         result = Model().generate.remote(payload, key)
+        if payload.get("garment_mask") and payload.get("mask_target", "garment") == "garment":
+            refine_revealed_skin(payload, result)
     except Exception as exc:
         import logging
         logging.exception("Studio inference failed for %s", key)
@@ -244,6 +273,33 @@ def process_job(payload: dict, key: str):
         raise
     report(key, "done", count=len(result["images"]), seconds=round(time.monotonic() - start, 2), metrics=result["metrics"])
     return result
+
+
+def refine_revealed_skin(payload, result):
+    import logging
+
+    from PIL import Image
+    from common.garment import garment_mask
+    from common.imgcodec import b64_to_pil, pil_to_b64
+    try:
+        from common.skin_match import match_revealed_skin, visible_skin
+
+        original = b64_to_pil(payload["images"][0])
+        source_skin = visible_skin(original)
+        if not source_skin.getbbox():
+            return
+        selected = garment_mask(payload["garment_mask"]).resize(original.size, Image.Resampling.NEAREST)
+        matched = []
+        for index, encoded in enumerate(result["images"]):
+            edited = b64_to_pil(encoded, output=True).convert("RGB")
+            output, pixels = match_revealed_skin(original, edited, selected, source_skin,
+                                                 visible_skin(edited), payload["seed"] + index)
+            if pixels:
+                result["images"][index] = pil_to_b64(output)
+            matched.append(pixels)
+        result["metrics"]["revealed_skin_pixels"] = matched
+    except Exception:
+        logging.exception("Source-based skin matching could not be completed")
 
 
 @app.function(image=web_image, min_containers=0, max_containers=1, cpu=0.5,

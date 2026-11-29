@@ -16,6 +16,36 @@ jobs:
       - run: python -m compileall -q app.py modal_app.py common scripts tests
       - run: python -m unittest discover -s tests -v
 
+  skin-runtime:
+    if: github.event_name == 'pull_request' && github.head_ref == 'studio/skin-texture'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install mediapipe==0.10.32 scikit-image==0.25.2 pillow
+      - name: Verify skin segmentation on CPU
+        run: |
+          curl -fsSL --retry 2 --max-time 60 \
+            https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite \
+            -o /tmp/studio-skin.tflite
+          echo 'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0  /tmp/studio-skin.tflite' | sha256sum -c
+          python - <<'PYTHON'
+          from PIL import Image
+          from skimage import data
+          from common import skin_match
+
+          skin_match.MODEL = "/tmp/studio-skin.tflite"
+          photo = Image.fromarray(data.astronaut())
+          mask = skin_match.visible_skin(photo)
+          assert mask.size == photo.size
+          assert mask.getpixel((225, 122)) == 255, "Expected skin at the cheek"
+          assert mask.getpixel((149, 337)) == 0, "The jacket must remain classified separately"
+          assert mask.getpixel((478, 169)) == 0, "The background must remain unselected"
+          print("CPU skin segmenter separated skin, clothing and background")
+          PYTHON
+
   allowance:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'hardening/stability-phase-1'
     runs-on: ubuntu-latest

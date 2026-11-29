@@ -2,7 +2,7 @@ import {database} from './history.js';
 import {selection} from './selection.js';
 const $ = id => document.getElementById(id);
 const hide = (id, hidden = true) => { $(id).hidden = hidden; };
-const say = (id, message) => { $(id).textContent = message || ''; };
+const say = (id, message) => { if ($(id).textContent !== (message || '')) $(id).textContent = message || ''; };
 const fail = err => say('error', err.message || String(err));
 const url = blob => URL.createObjectURL(blob);
 const revoke = urls => urls.forEach(item => URL.revokeObjectURL(item));
@@ -50,10 +50,49 @@ async function enter() {
     lock(true); beginStatus(current.created); stage('משחזר את המשימה'); await poll();
   }
 }
-$('auth').onsubmit = async e => {
-  e.preventDefault();
-  try { await api('/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('pass').value})}); $('pass').value=''; await enter(); }
-  catch(err) {say('loginError', err.message);}
+let installPrompt;
+const standalone = matchMedia('(display-mode: standalone)');
+hide('install', standalone.matches || navigator.standalone === true);
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installPrompt = event;
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = undefined;
+  hide('install');
+});
+$('install').onclick = async () => {
+  if (!installPrompt) {
+    $('installHelp').showModal();
+    return;
+  }
+  const prompt = installPrompt;
+  installPrompt = undefined;
+  try { await prompt.prompt(); } catch { $('installHelp').showModal(); }
+};
+$('closeInstall').onclick = () => $('installHelp').close();
+
+$('auth').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('button');
+  if (button.disabled) return;
+  button.disabled = true;
+  say('loginError', '');
+  say('loginStatus', 'מתחבר לסטודיו…');
+  try {
+    await api('/session', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({password: $('pass').value}),
+    });
+    $('pass').value = '';
+    await enter();
+  } catch (error) {
+    say('loginError', error.message);
+  } finally {
+    button.disabled = false;
+    say('loginStatus', '');
+  }
 };
 $('exit').onclick = async () => {try {await api('/session',{method:'DELETE'}); location.reload();} catch(err){fail(err);}};
 $('prompt').oninput = () => localStorage.setItem(draftKey,$('prompt').value);
@@ -132,9 +171,9 @@ async function transmit() {
 async function submit() {
   if(busy || activeSubmit)return;activeSubmit=true;
   try {say('error','');
-    if(!files.length)throw new Error('יש לבחור תמונת מקור.');
-    if(!$('prompt').value.trim())throw new Error('יש לכתוב הוראת עריכה.');
-    if(!$('permission').checked)throw new Error('יש לאשר את השימוש בתמונות לפני השליחה.');
+    if(!files.length){reveal('media'); $('pick').focus({preventScroll:true}); throw new Error('יש לבחור תמונת מקור.');}
+    if(!$('prompt').value.trim()){$('prompt').focus(); throw new Error('יש לכתוב הוראת עריכה.');}
+    if(!$('permission').checked){$('permission').focus(); throw new Error('יש לאשר את השימוש בתמונות לפני השליחה.');}
     const settings=options();
     lock(true);const job={id:crypto.randomUUID().replaceAll('-',''),created:Date.now(),files:[...files],options:settings,status:'pending'};
     await database('put',job); localStorage.setItem(idKey,job.id);current=job;

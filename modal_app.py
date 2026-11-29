@@ -286,3 +286,10 @@ def acceptance():
     """One real photo through the release HTTP surface. No automatic resubmission on failure."""
     from scripts.acceptance import run
     run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])
+
+
+@app.local_entrypoint()
+def verify_studio_browser():
+    """Play the exact mobile editing flow once against an ephemeral release."""
+    from scripts.release_browser import run
+    run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])

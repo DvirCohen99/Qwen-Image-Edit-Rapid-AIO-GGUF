@@ -16,6 +16,9 @@ def run():
         errors=[]
         page.on("pageerror",lambda error: errors.append(str(error)))
         page.goto(base)
+        manifest = ctx.request.get(base + "/manifest.webmanifest").json()
+        assert manifest["display"] == "standalone" and manifest["start_url"] == "/"
+        expect(page.locator("#install")).to_be_visible()
         page.locator("#pass").fill("fixture-only")
         page.locator("#auth button").click()
         expect(page.locator("#workspace")).to_be_visible()

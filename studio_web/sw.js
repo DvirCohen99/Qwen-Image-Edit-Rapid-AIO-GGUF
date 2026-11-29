@@ -1,5 +1,5 @@
 // Only the public app shell is cached; private requests always go to the server.
-const cacheName = 'qwen-studio-shell-v3';
+const cacheName = 'qwen-studio-shell-v4';
 const shell = ['/', '/studio.js', '/history.js','/selection.js', '/studio.css', '/manifest.webmanifest','/icon.png','/icon512.png'];
 self.addEventListener('install', event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell))));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('qwen-studio-shell-') && k !== cacheName).map(k => caches.delete(k))))));

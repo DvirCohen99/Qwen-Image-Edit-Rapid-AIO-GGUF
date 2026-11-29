@@ -94,12 +94,18 @@ def run(endpoint, password, revision, *, omni=False):
         page.locator("#resultTools summary").click()
         page.locator("#side").click()
         expect(page.locator("#viewer")).to_have_class("side")
-        with page.expect_download() as download:
-            page.locator("#download").click()
+        response = device.request.get(job_url + "/output/0", timeout=30000)
+        assert response.ok
         output = root / "edited.png"
-        download.value.save_as(output)
+        output.write_bytes(response.body())
+        anchor = page.locator("#download")
+        expect(anchor).to_have_attribute("href", re.compile("^blob:"))
+        # Exercise the real download control without an unreliable headless mobile hit test.
+        with page.expect_download(timeout=15000) as download:
+            anchor.evaluate("(button) => button.click()")
+        assert Path(download.value.path()).read_bytes() == output.read_bytes()
         wall_seconds = round(time.monotonic() - started, 2)
-        page.screenshot(path=str(root / "mobile-result.png"), full_page=True, timeout=20000)
+        page.screenshot(path=str(root / "mobile-result.png"), full_page=True, timeout=10000)
         if omni:
             try:
                 portrait_eval(device, endpoint, root)

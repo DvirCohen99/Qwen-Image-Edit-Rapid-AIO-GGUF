@@ -6,8 +6,10 @@ import os
 BASE_REPO = "Qwen/Qwen-Image-2.1"
 BASE_REVISION = "d26bb61231c349cf6b7896fa83353113880e1ba3"
 OMNI_REPO = "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized"
+OMNI_REVISION = "af0343c259513913de8056af85819c70f627d681"
 OMNI_FOLDER = "qwen-image-2.1-step90000-BF16"
 TURBO_REPO = "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1"
+TURBO_REVISION = "04651bc83877565575c7da47e470696c3d5f43fa"
 TURBO_FILE = "chatrlabs-omni-turbo-8step-fp32.safetensors"
 STEPS = 8
 CFG = 1.0
@@ -20,11 +22,7 @@ def _cache_manifest():
 
 def cache_models():
     """Populate the cache on CPU. The GPU loader only opens local files."""
-    from huggingface_hub import HfApi, hf_hub_download, snapshot_download
-
-    api = HfApi()
-    omni_revision = api.model_info(OMNI_REPO).sha
-    turbo_revision = api.model_info(TURBO_REPO).sha
+    from huggingface_hub import hf_hub_download, snapshot_download
     base = snapshot_download(
         BASE_REPO, revision=BASE_REVISION,
         allow_patterns=["model_index.json", "scheduler/*", "processor/*",
@@ -32,10 +30,10 @@ def cache_models():
         max_workers=4,
     )
     omni = snapshot_download(
-        OMNI_REPO, revision=omni_revision,
+        OMNI_REPO, revision=OMNI_REVISION,
         allow_patterns=[f"{OMNI_FOLDER}/*"], max_workers=4,
     )
-    turbo = hf_hub_download(TURBO_REPO, TURBO_FILE, revision=turbo_revision)
+    turbo = hf_hub_download(TURBO_REPO, TURBO_FILE, revision=TURBO_REVISION)
     transformer = Path(omni) / OMNI_FOLDER
     if not transformer.joinpath("config.json").is_file() or not list(transformer.glob("*.safetensors")):
         raise RuntimeError("Incomplete ChatR BF16 transformer")
@@ -43,11 +41,11 @@ def cache_models():
     temporary = manifest.with_suffix(".tmp")
     temporary.write_text(json.dumps({
         "base": base, "transformer": str(transformer), "turbo": turbo,
-        "omni_revision": omni_revision, "turbo_revision": turbo_revision,
+        "omni_revision": OMNI_REVISION, "turbo_revision": TURBO_REVISION,
     }))
     temporary.replace(manifest)
-    return {"base_revision": BASE_REVISION, "omni_revision": omni_revision,
-            "turbo_revision": turbo_revision}
+    return {"base_revision": BASE_REVISION, "omni_revision": OMNI_REVISION,
+            "turbo_revision": TURBO_REVISION}
 
 
 def load_pipeline():

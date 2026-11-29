@@ -22,16 +22,39 @@ def _segmenter():
     ))
 
 
-def visible_skin(image, *, face_only=False):
+def _skin_labels(image):
     import mediapipe as mp
 
     raster = image.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
     result = _segmenter().segment(mp.Image(image_format=mp.ImageFormat.SRGB,
                                           data=np.asarray(raster)))
-    labels = result.category_mask.numpy_view().reshape(raster.height, raster.width)
+    return result.category_mask.numpy_view().reshape(raster.height, raster.width).copy()
+
+
+def _has_clothing(labels):
+    clothes = np.count_nonzero(labels == 4)
+    foreground = np.count_nonzero(labels)
+    return clothes >= max(labels.size * .06, foreground * .20)
+
+
+def _skin_mask(pixels, size):
+    mask = pixels.astype(np.uint8) * 255
+    return Image.fromarray(mask).resize(size, Image.Resampling.NEAREST)
+
+
+def visible_skin(image, *, face_only=False, require_clothing=False):
+    labels = _skin_labels(image)
+    if require_clothing and not _has_clothing(labels):
+        return Image.new("L", image.size)
     skin = (labels == 3) if face_only else ((labels == 2) | (labels == 3))
-    mask = skin.astype(np.uint8) * 255
-    return Image.fromarray(mask).resize(image.size, Image.Resampling.NEAREST)
+    return _skin_mask(skin, image.size)
+
+
+def visible_source_masks(image):
+    labels = _skin_labels(image)
+    body = labels == 2
+    all_skin = _skin_mask(body | (labels == 3), image.size)
+    return all_skin, _skin_mask(body, image.size) if _has_clothing(labels) and body.any() else None
 
 
 def limit_portrait_selection(requested, detected):
@@ -44,18 +67,17 @@ def limit_portrait_selection(requested, detected):
     return accepted
 
 
-def refine_result_skin(payload, result, *, segment=visible_skin):
+def refine_result_skin(payload, result, *, segment=visible_skin, source_masks=visible_source_masks):
     """Refine the published PNGs regardless of prompt, profile, or selection mode."""
     original = b64_to_pil(payload["images"][0])
     selected = payload.get("garment_mask")
     target = payload.get("mask_target")
     smart_mask = garment_mask(selected, kind="skin" if target in ("skin", "portrait") else "garment") if selected else None
+    source_skin, body = source_masks(original)
     if target == "skin" and smart_mask is not None:
         source_skin = smart_mask.resize(original.size, Image.Resampling.NEAREST)
     elif payload.get("skin_mask"):
         source_skin = garment_mask(payload["skin_mask"], kind="skin").resize(original.size, Image.Resampling.NEAREST)
-    else:
-        source_skin = segment(original)
     regions = payload.get("selection")
     summaries = []
     published = []
@@ -70,8 +92,9 @@ def refine_result_skin(payload, result, *, segment=visible_skin):
             edit_mask = Image.new("L", edited.size, 255)
         comparable = original.resize(edited.size, Image.Resampling.LANCZOS)
         source_mask = source_skin.resize(edited.size, Image.Resampling.NEAREST)
+        body_mask = body.resize(edited.size, Image.Resampling.NEAREST) if body is not None else None
         output, summary = refine_skin(comparable, edited, edit_mask, source_mask, result_skin,
-                                      int(payload.get("seed") or 0) + index)
+                                      int(payload.get("seed") or 0) + index, body_mask=body_mask)
         published.append(pil_to_b64(output) if any(summary.values()) else encoded)
         summaries.append(summary)
     result["images"] = published
@@ -80,7 +103,7 @@ def refine_result_skin(payload, result, *, segment=visible_skin):
     result["metrics"]["skin_texture_pixels"] = summaries
 
 
-def refine_skin(original, output, selected, source_skin, result_skin, seed):
+def refine_skin(original, output, selected, source_skin, result_skin, seed, *, body_mask=None):
     """Use matching original skin when aligned and nearby source skin otherwise."""
     stats = {"preserved": 0, "matched": 0, "enhanced": 0}
     common = ImageChops.multiply(source_skin, result_skin)
@@ -97,7 +120,8 @@ def refine_skin(original, output, selected, source_skin, result_skin, seed):
         box = retained.getbbox()
         if box:
             patch = output.crop(box)
-            revised = restore_skin_texture(original.crop(box), patch, retained.crop(box))
+            body = body_mask.crop(box) if body_mask is not None else None
+            revised = restore_skin_texture(original.crop(box), patch, retained.crop(box), body_mask=body)
             if ImageChops.difference(revised, patch).getbbox():
                 output = output.copy()
                 output.paste(revised, box)

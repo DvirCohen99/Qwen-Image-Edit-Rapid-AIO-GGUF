@@ -105,7 +105,7 @@ def restore_texture(source, rendered):
     ))
 
 
-def restore_skin_texture(source, rendered, skin_mask):
+def restore_skin_texture(source, rendered, skin_mask, *, body_mask=None):
     """Reconstruct missing luminance detail from corresponding original skin.
 
     Estimate the model's lighting separately from the source's fine local contrast.
@@ -122,9 +122,15 @@ def restore_skin_texture(source, rendered, skin_mask):
     # out in each band, so a normal lighting adjustment can retain real pores.
     fine = _detail_delta(source_y, source_soft, target_y, target_soft, .85, 11)
     middle = _detail_delta(source_soft, source_base, target_soft, target_base, .48, 7)
-    correction = ImageChops.add(fine, middle, offset=-128).point(
-        [max(114, min(142, n)) for n in range(256)]
-    )
+    correction = ImageChops.add(fine, middle, offset=-128)
+    if body_mask is not None and body_mask.getbbox():
+        # A larger skin surface also needs gradual local tone variation.
+        source_mid = source_y.filter(ImageFilter.GaussianBlur(6.8))
+        target_mid = target_y.filter(ImageFilter.GaussianBlur(6.8))
+        tone = _detail_delta(source_base, source_mid, target_base, target_mid, .55, 5)
+        neutral = Image.new("L", rendered.size, 128)
+        correction = ImageChops.add(correction, Image.composite(tone, neutral, body_mask), offset=-128)
+    correction = correction.point([max(114, min(142, n)) for n in range(256)])
 
     structure = ImageChops.difference(
         ImageChops.subtract(source_base, source_y.filter(ImageFilter.GaussianBlur(9)), offset=128),

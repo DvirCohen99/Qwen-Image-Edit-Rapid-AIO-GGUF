@@ -11,11 +11,12 @@ from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageSta
 from playwright.sync_api import expect, sync_playwright
 from skimage import data
 
+from common.imgcodec import output_size
 from common.selection import selection_mask
 
 
 def cases():
-    if os.getenv("STUDIO_PORTRAIT_POC") == "1":
+    if os.getenv("STUDIO_PORTRAIT_POC") in ("1", "auto"):
         with Image.open(Path(os.environ["STUDIO_BASELINE_RESULTS"]) / "low-light-original.png") as source:
             portrait = source.convert("RGB")
         return [("low-light", portrait,
@@ -53,6 +54,7 @@ def run(endpoint, password, revision):
     root = Path("benchmark-results")
     root.mkdir(exist_ok=True)
     reports = {}
+    automatic_portrait = os.getenv("STUDIO_PORTRAIT_POC") == "auto"
     baseline_root = Path(os.environ["STUDIO_BASELINE_RESULTS"]) if os.getenv("STUDIO_BASELINE_RESULTS") else None
     cached = json.loads((baseline_root / "garment-metrics.json").read_text())["cases"] if baseline_root else {}
     with sync_playwright() as playwright:
@@ -123,11 +125,14 @@ def run(endpoint, password, revision):
             page.locator("#pick").set_input_files(original_path)
             if not advanced.evaluate("(panel)=>panel.open"):
                 advanced.locator("summary").click()
-            page.locator("#qualityProfile").select_option("precision")
+            if automatic_portrait:
+                expect(page.locator("#qualityProfile")).to_have_value("preview")
+            else:
+                page.locator("#qualityProfile").select_option("precision")
             page.locator("#seed").fill("42")
             page.locator("#prompt").fill(prompt)
             page.locator("#permission").check()
-            if not page.locator("#area").evaluate("(panel)=>panel.open"):
+            if not automatic_portrait and not page.locator("#area").evaluate("(panel)=>panel.open"):
                 page.locator("#area summary").click()
             canvas = page.locator("#outline")
 
@@ -136,7 +141,7 @@ def run(endpoint, password, revision):
                 for x, y in points:
                     canvas.click(position={"x": x * frame["width"], "y": y * frame["height"]})
 
-            if seed_point:
+            if seed_point and not automatic_portrait:
                 page.locator("#smartTarget").select_option(target)
                 page.locator("#garment").click()
                 status = page.locator("#garmentStatus")
@@ -150,14 +155,19 @@ def run(endpoint, password, revision):
                     if not outline:
                         raise
                     seed_point = None
-            if not seed_point:
+            if not seed_point and not automatic_portrait:
                 page.locator("#draw").click()
                 tap(outline)
                 page.locator("#closeShape").click()
             local_metrics, scoped = render(name, "local")
             if name == "half-body":
                 expect(page.locator("#result")).to_have_attribute("data-pose-review", "done", timeout=25000)
-            if seed_point:
+            if automatic_portrait:
+                assert scoped["quality_profile"] == "preview" and not scoped.get("garment_mask")
+                assert not scoped["selection"] and local_metrics.get("automatic_photo_scope") == "portrait"
+                mask = Image.new("L", original.size)
+                mask.paste(255, tuple(local_metrics["portrait_box"]))
+            elif seed_point:
                 with Image.open(io.BytesIO(base64.b64decode(scoped["garment_mask"]))) as encoded:
                     mask = encoded.convert("L").resize(original.size, Image.Resampling.NEAREST)
             else:
@@ -187,7 +197,12 @@ def run(endpoint, password, revision):
                 expect(page.locator("#result")).to_be_hidden()
 
             local = Image.open(root / f"{name}-local.png").convert("RGB")
-            assert local.size == original.size
+            if automatic_portrait:
+                assert local.size == output_size(original.size)
+                original = original.resize(local.size, Image.Resampling.LANCZOS)
+                mask = mask.resize(local.size, Image.Resampling.NEAREST)
+            else:
+                assert local.size == original.size
             delta = ImageChops.difference(local, original)
             assert delta.getbbox(), f"{name}: No pixels changed"
             exterior = mask.point([255] + [0] * 255).convert("RGB")
@@ -202,12 +217,16 @@ def run(endpoint, password, revision):
             baseline_image = Image.open(baseline_path).convert("RGB")
             if target == "portrait":
                 assert local_metrics.get("portrait_conditioning")
-                assert scoped["mask_target"] == "portrait"
-                common_region = ImageChops.multiply(mask, Image.open(baseline_root / f"{name}-mask.png").convert("L"))
+                if not automatic_portrait:
+                    assert scoped["mask_target"] == "portrait"
+                recorded_mask = Image.open(baseline_root / f"{name}-mask.png").convert("L")
+                recorded_mask = recorded_mask.resize(mask.size, Image.Resampling.NEAREST)
+                baseline_image = baseline_image.resize(local.size, Image.Resampling.LANCZOS)
+                common_region = ImageChops.multiply(mask, recorded_mask)
                 common_region = common_region.filter(ImageFilter.MinFilter(9)).point([0] * 128 + [255] * 128)
                 assert common_region.histogram()[255] > 100
                 local_metrics["portrait_comparison"] = portrait_comparison(original, baseline_image, local, common_region)
-                face = mask.getbbox()
+                face = common_region.getbbox() if automatic_portrait else mask.getbbox()
                 for index, image in enumerate((original, baseline_image, local)):
                     close = image.crop(face)
                     sheet.paste(ImageOps.contain(close, (350, 350)), (350 * index, 0))

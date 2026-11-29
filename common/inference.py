@@ -172,6 +172,8 @@ def run_edit(
     num_inference_steps: int = 4,
     num_images: int = 1,
     progress=None,
+    latent_grid=16,
+    pipeline_options=None,
 ):
     import torch
 
@@ -188,7 +190,7 @@ def run_edit(
     started = time.monotonic()
     try:
         with torch.inference_mode():
-            width, height = output_size(images[0].size)
+            width, height = output_size(images[0].size, grid=latent_grid)
             for index in range(num_images):
                 def step_end(pipeline, step, timestep, tensors):
                     complete = index * num_inference_steps + step + 1
@@ -209,6 +211,7 @@ def run_edit(
                     true_cfg_scale=float(true_cfg_scale),
                     num_images_per_prompt=1,
                     generator=generator,
+                    **(pipeline_options or {}),
                 )
                 outputs.extend(result.images)
     except torch.cuda.OutOfMemoryError:

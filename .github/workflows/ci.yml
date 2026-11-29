@@ -143,3 +143,54 @@ jobs:
           name: release-browser-edit
           path: benchmark-results/
           retention-days: 7
+
+  omni-research-eval:
+    needs: [tests, browser]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'studio/chatr-omni-research' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: modal-smoke
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check the authorized one-dollar evaluation commit
+        id: allow
+        run: |
+          if [ "$(git log -1 --format=%s)" = "Verify the ChatR export and portrait within the remaining envelope" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.allow.outputs.run == 'true'
+        with:
+          python-version: "3.11"
+      - if: steps.allow.outputs.run == 'true'
+        run: |
+          pip install modal==1.6.4 scikit-image==0.25.2 playwright pillow
+          python -m playwright install --with-deps chromium
+      - name: Metered L40S research evaluation
+        if: steps.allow.outputs.run == 'true'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
+          STUDIO_OMNI_EVAL: "1"
+          STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -e
+          trap 'python scripts/modal_env.py python scripts/omni_billing.py after || true' EXIT
+          python scripts/modal_env.py python scripts/omni_billing.py before
+          # CPU prefetch only. The evaluation GPU container is started later, with cached files.
+          timeout --signal=INT --kill-after=15s 2m python scripts/modal_env.py modal run modal_app.py::cache_omni
+          # One L40S maximum, zero retries, 3-second idle window. 8m plus cleanup is under $0.40
+          # at $0.000701/s for L40S + 4 cores + 48 GiB, leaving margin for CPU preparation and web.
+          timeout --signal=INT --kill-after=15s 8m python scripts/modal_env.py modal run modal_app.py::evaluate_omni
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.allow.outputs.run == 'true' && hashFiles('benchmark-results/**') != ''
+        with:
+          name: chatr-omni-research-evidence
+          path: benchmark-results/
+          retention-days: 7

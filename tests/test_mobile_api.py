@@ -107,6 +107,8 @@ class MobileApiTests(unittest.TestCase):
 
     def test_primary_dimensions(self):
         self.assertEqual(output_size((600,400)),(1248,832))
+        self.assertEqual(output_size((600,400), grid=32),(1248,832))
+        self.assertEqual(output_size((1000,700), grid=32),(1216,864))
         self.assertEqual(output_size((400,600)),(832,1248))
         with self.assertRaises(ValueError): output_size((1000,10))
 

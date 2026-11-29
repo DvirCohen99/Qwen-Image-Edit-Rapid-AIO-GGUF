@@ -3,6 +3,7 @@ from pathlib import Path
 from hashlib import sha256
 from datetime import datetime, timezone
 import time
+import os
 import threading
 from PIL import Image
 from common.imgcodec import pil_to_b64
@@ -40,6 +41,7 @@ def spawn(payload, key):
 
 app = build_api(StudioJobs(records,spawn,lambda k:outputs[k]), "fixture-only",
                 Path(__file__).resolve().parents[1]/"studio_web", secure=False,
+                garment_assets=os.getenv("STUDIO_GARMENT_ASSETS"),
                 device_digest=sha256(b"A"*43).hexdigest(),
                 read_budget=lambda: {"limit_usd": "30", "used_usd": "2.16", "remaining_usd": "27.84",
                                      "updated_at": datetime.now(timezone.utc).isoformat()})

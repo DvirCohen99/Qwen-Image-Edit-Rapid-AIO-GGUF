@@ -143,3 +143,56 @@ jobs:
           name: release-browser-edit
           path: benchmark-results/
           retention-days: 7
+
+  garment-poc:
+    needs: [tests, browser]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'studio/garment-edit-poc' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    concurrency:
+      group: modal-smoke
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - id: gate
+        run: |
+          if [ "$(git log -1 --format=%s)" = "Validate garment ROI with a bounded mobile A/B" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.11"
+      - if: steps.gate.outputs.run == 'true'
+        run: |
+          pip install modal==1.6.4 scikit-image==0.25.2 playwright pillow
+          python -m playwright install --with-deps chromium
+      - name: Compare two edits under the same seed in an isolated Modal app
+        if: steps.gate.outputs.run == 'true'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_READ_TOKEN }}
+          MODEL_URL: ${{ vars.MODEL_URL }}
+          GGUF_URL: ${{ vars.GGUF_URL }}
+          BASE_REPO: ${{ vars.BASE_REPO }}
+          LOW_VRAM: ${{ vars.LOW_VRAM }}
+          MODAL_GPU: L40S
+          MODAL_CPU: "4"
+          MODAL_MEMORY_MIB: "49152"
+          STUDIO_GARMENT_POC: "1"
+          STUDIO_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test -n "$MODAL_AUTH_TOKEN"
+          python scripts/modal_env.py python scripts/check_budget.py
+          trap 'python scripts/modal_env.py python scripts/check_budget.py || true' EXIT
+          timeout --signal=INT --kill-after=15s 7m python scripts/modal_env.py modal run modal_app.py::verify_garment
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.gate.outputs.run == 'true' && hashFiles('benchmark-results/**') != ''
+        with:
+          name: garment-realism-evidence
+          path: benchmark-results/
+          retention-days: 7

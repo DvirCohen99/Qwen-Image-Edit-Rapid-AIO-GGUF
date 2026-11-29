@@ -112,7 +112,7 @@ async function enter() {
     if (!current) { localStorage.removeItem(idKey); return; }
     files = [...current.files];
     renderFiles();
-    selection.restore(current.options.selection || []);
+    selection.restore(current.options);
     if (current.status === 'done' && current.outputs?.length) { await showResult(current); return; }
     lock(true); beginStatus(current.created); stage('משחזר את המשימה'); await poll();
   }
@@ -225,13 +225,19 @@ function renderFiles() {
     const input=document.createElement('input');input.type='file';input.accept='image/jpeg,image/png,image/webp';input.onchange=async()=>{try{if(input.files[0])files[i]=await inspect(input.files[0]);renderFiles();}catch(e){fail(e);}};
     replace.append(input);row.append(replace);$('files').append(row);
   });
-  if(files.length){
-    const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);
-    $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
-      ' · פלט מתוכנן ',sizeLabel(ow,oh));
-  }
+  updateDimensions();
   hide('referenceNote',files.length<2);
 }
+function updateDimensions() {
+  if(files.length){
+    const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);
+    const garment = selection.hasGarment();
+
+    $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
+      ' · פלט מתוכנן ',sizeLabel(garment ? w : ow, garment ? h : oh));
+  }
+}
+$('stage').addEventListener('selectionchange',updateDimensions);
 async function inspect(blob) {
   if(blob.size>17*1024*1024) throw new Error('מגבלת ההעלאה היא 17 MiB לתמונה.');
   if(!['image/jpeg','image/png','image/webp'].includes(blob.type)) throw new Error('יש לבחור JPEG, PNG או WebP.');
@@ -261,7 +267,7 @@ $('stage').ondrop = event => {
 };
 function options() {
   for(const id of ['steps','count','cfg','seed']) if(!$(id).checkValidity() || (id!=='seed' && !$(id).value)) throw new Error('בדוק את ההגדרות המתקדמות.');
-  return {selection:selection.value(),prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
+  return {...selection.value(),prompt:$('prompt').value.trim(),negative_prompt:$('negative').disabled?'':$('negative').value,seed:$('seed').value===''?null:Number($('seed').value),num_inference_steps:Number($('steps').value),num_images:Number($('count').value),true_cfg_scale:Number($('cfg').value)};
 }
 function encode(blob) {return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=()=>rej(new Error('קריאת קובץ נכשלה'));r.readAsDataURL(blob);});}
 function post(job, payload) {return new Promise((resolve,reject)=>{
@@ -366,12 +372,12 @@ async function reuse(source,variation=false){
   files=source?[...job.files]:[await inspect(job.outputs[index])];loadOptions(job);
   if(!variation){$('prompt').value=source?job.options.prompt:'';$('prompt').oninput();}
   else $('seed').value='';
-  renderFiles();if(source)selection.restore(job.options.selection||[]);localStorage.removeItem(idKey);hide('result');reveal('media');
+  renderFiles();if(source)await selection.restore(job.options);localStorage.removeItem(idKey);hide('result');reveal('media');
   if(variation)await submit();else $('prompt').focus();
 }
 $('continue').onclick=()=>reuse(false).catch(fail);$('original').onclick=()=>reuse(true).catch(fail);
 $('variation').onclick=()=>reuse(true,true).catch(fail);
-$('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();selection.restore(displayed.options.selection||[]);$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
+$('reuseSeed').onclick=()=>{loadOptions(displayed);files=[...displayed.files];renderFiles();selection.restore(displayed.options);$('seed').value=displayed.seed;$('seed').closest('details').open=true;reveal('editor');};
 $('openHistory').onclick=async()=>{
   $('studioMenu').open = false;
   try {const jobs=(await database('getAll')).sort((a,b)=>b.created-a.created);$('entries').replaceChildren();

@@ -27,18 +27,20 @@ import time
 
 import modal
 
-APP_NAME = "qwen-image-edit-rapid"
+PRODUCTION_APP = "qwen-image-edit-rapid"
+GARMENT_POC = os.getenv("STUDIO_GARMENT_POC") == "1"
+APP_NAME = "qwen-image-edit-garment-poc" if GARMENT_POC else PRODUCTION_APP
 CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
 GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
 GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
-GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "30")
+GPU_IDLE = 12 if GARMENT_POC else int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "30")
 if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
     raise ValueError("Invalid Modal resource configuration")
 
 MAX_SEED = 2**31 - 1
 
-hf_cache = modal.Volume.from_name(f"{APP_NAME}-hf-cache", create_if_missing=True)
+hf_cache = modal.Volume.from_name(f"{PRODUCTION_APP}-hf-cache", create_if_missing=True)
 
 # Deploy-time configuration forwarded into the containers.
 model_env = {
@@ -72,6 +74,9 @@ gpu_image = (
 web_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("fastapi[standard]", "pillow")
+    .apt_install("ca-certificates", "curl")
+    .add_local_file("scripts/fetch_garment_assets.sh", "/tmp/fetch_garment_assets.sh", copy=True)
+    .run_commands("bash /tmp/fetch_garment_assets.sh /opt/studio-garments")
     .env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local")})
     .add_local_dir("studio_web", remote_path="/studio_web")
     .add_local_python_source("common")
@@ -97,8 +102,8 @@ def report(key, stage, **fields):
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
     retries=0,
-    startup_timeout=600,
-    timeout=600,
+    startup_timeout=120 if GARMENT_POC else 600,
+    timeout=120 if GARMENT_POC else 600,
     scaledown_window=GPU_IDLE,
 )
 class Model:
@@ -132,10 +137,17 @@ class Model:
         report(key, "preparing")
         images = [b64_to_pil(s) for s in payload["images"]]
         seed = int(payload.get("seed") or 0)
+        original = images[0]
+        prompt = payload["prompt"]
+        garment = payload.get("garment_mask")
+        if garment:
+            from common.garment import GARMENT_GUIDANCE, garment_mask, prepare_garment
+            box, images[0], mask = prepare_garment(original, garment_mask(garment))
+            prompt += GARMENT_GUIDANCE
         outputs = run_edit(
             self.pipe,
             images,
-            prompt=payload["prompt"],
+            prompt=prompt,
             negative_prompt=payload.get("negative_prompt") or " ",
             seed=seed,
             true_cfg_scale=float(payload.get("true_cfg_scale") or 1.0),
@@ -144,7 +156,10 @@ class Model:
             progress=(lambda stage, **info: report(key, stage, **info)) if key else None,
         )
         report(key, "saving")
-        if payload.get("selection"):
+        if garment:
+            from common.garment import composite_garment
+            outputs = [composite_garment(original, img, box, mask) for img in outputs]
+        elif payload.get("selection"):
             from common.selection import apply_selection
             outputs = [apply_selection(images[0], img, payload["selection"]) for img in outputs]
         return {"images": [pil_to_b64(img) for img in outputs], "sizes": [list(img.size) for img in outputs], "seed": seed}
@@ -233,7 +248,8 @@ def web():
     return build_api(jobs, os.environ.get("MODAL_AUTH_TOKEN", "").strip(), "/studio_web",
                      release=os.getenv("STUDIO_RELEASE"),
                      device_digest=device_digest,
-                     read_budget=lambda: read_snapshot(records))
+                     read_budget=lambda: read_snapshot(records),
+                     garment_assets="/opt/studio-garments")
 
 
 @app.local_entrypoint()
@@ -298,3 +314,10 @@ def verify_studio_browser():
     """Play the exact mobile editing flow once against an ephemeral release."""
     from scripts.release_browser import run
     run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])
+
+if GARMENT_POC:
+    @app.local_entrypoint()
+    def verify_garment():
+        from scripts.garment_poc import run
+
+        run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])

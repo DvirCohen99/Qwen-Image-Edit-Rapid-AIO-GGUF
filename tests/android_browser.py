@@ -22,7 +22,10 @@ with sync_playwright() as pw:
     expect(page.locator("#workspace")).to_be_visible()
     assert "Android" in page.evaluate("navigator.userAgent")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.locator("#prompt").fill("שימור האור")
+    prompt = page.locator("#prompt")
+    prompt.fill("שימור האור")
+    # Finish typing before using the controls below the editor, as on the device.
+    prompt.blur()
     data = io.BytesIO()
     Image.new("RGB",(96,64),"red").save(data,"PNG")
     page.locator("#pick").evaluate("""(input, b64) => {
@@ -31,7 +34,9 @@ with sync_playwright() as pw:
         input.files=transfer.files;input.dispatchEvent(new Event("change",{bubbles:true}));
     }""",base64.b64encode(data.getvalue()).decode())
     expect(page.locator("#dimensions")).to_contain_text("1248×832")
-    page.locator("#permission").check()
+    permission = page.locator("#permission")
+    permission.evaluate("(input) => input.scrollIntoView({block: 'center', behavior: 'instant'})")
+    permission.check()
     page.locator("#submit").click()
     expect(page.locator("#status")).to_be_visible()
     adb("shell","input","keyevent","KEYCODE_HOME")

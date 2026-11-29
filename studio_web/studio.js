@@ -8,6 +8,14 @@ const url = blob => URL.createObjectURL(blob);
 const revoke = urls => urls.forEach(item => URL.revokeObjectURL(item));
 const reveal = id => $(id).scrollIntoView({block:'start', behavior:matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth'});
 const idKey = 'qwen.current', draftKey = 'qwen.prompt';
+let deviceInvite = new URLSearchParams(location.hash.slice(1)).get('device');
+if (deviceInvite !== null) {
+  // The fragment is never sent in the page request and leaves the address bar before login.
+  history.replaceState(history.state, '', location.pathname + location.search);
+  hide('deviceHint', false);
+}
+const stageGroups = {upload:0, queued:1, allocating:1, uncertain:1, loading:2, preparing:2,
+  editing:2, decoding:2, saving:3, done:3};
 let files = [], previews = [], resultUrls = [], current = null, displayed = null, index = 0;
 let polling = false, sending = false, finishing = false, busy = false, activeSubmit = false;
 let started = 0, tick, nextPoll;
@@ -21,12 +29,24 @@ function lock(value) {
 }
 function stopTimer() { clearInterval(tick); clearTimeout(nextPoll); }
 function beginStatus(ms) {
-  started = ms; hide('status', false); stopTimer();
+  started = ms; hide('status', false); $('status').dataset.phase = 'working'; stopTimer();
   const update = () => { const s = Math.max(0,Math.floor((Date.now()-started)/1000)); say('elapsed',Math.floor(s/60)+' דק׳ '+s%60+' שנ׳'); };
   tick = setInterval(update, 1000); update();
 }
-function stage(message, value, max) {
-  say('phase', message); hide('progress', !max);
+function stage(message, value, max, phase) {
+  say('phase', message);
+  hide('progress', !max);
+  const active = stageGroups[phase];
+  hide('timeline', active === undefined);
+  const timeline = $('timeline');
+  if (timeline.dataset.step !== String(active)) {
+    timeline.dataset.step = active;
+    [...timeline.children].forEach((item, i) => {
+      item.dataset.state = i < active ? 'past' : i === active ? 'current' : 'future';
+      if (i === active) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+    });
+  }
   if (max) { $('progress').max = max; $('progress').value = value; }
 }
 async function api(path, options) {
@@ -38,14 +58,17 @@ async function api(path, options) {
   }
   return response;
 }
-function loginView() {hide('login',false); ['workspace','result','status','exit','openHistory'].forEach(id => hide(id));}
+function loginView() { hide('boot'); hide('login',false); ['workspace','result','status','exit','openHistory'].forEach(id => hide(id));}
 async function enter() {
-  hide('login'); ['workspace','exit','openHistory'].forEach(id => hide(id,false)); say('loginError','');
+  hide('boot'); hide('login'); ['workspace','exit','openHistory'].forEach(id => hide(id,false)); say('loginError','');
   $('prompt').value = localStorage.getItem(draftKey) || '';
   const key = localStorage.getItem(idKey);
   if (key && !sending) {
     current = await database('get',key);
     if (!current) { localStorage.removeItem(idKey); return; }
+    files = [...current.files];
+    renderFiles();
+    selection.restore(current.options.selection || []);
     if (current.status === 'done' && current.outputs?.length) { await showResult(current); return; }
     lock(true); beginStatus(current.created); stage('משחזר את המשימה'); await poll();
   }
@@ -72,9 +95,15 @@ $('install').onclick = async () => {
 };
 $('closeInstall').onclick = () => $('installHelp').close();
 
+$('togglePass').onclick = () => {
+  const show = $('pass').type === 'password';
+  $('pass').type = show ? 'text' : 'password';
+  $('togglePass').setAttribute('aria-pressed', String(show));
+  say('togglePass', show ? 'הסתרה' : 'הצגה');
+};
 $('auth').onsubmit = async event => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector('button');
+  const button = event.currentTarget.querySelector('button[type=submit]');
   if (button.disabled) return;
   button.disabled = true;
   say('loginError', '');
@@ -83,8 +112,10 @@ $('auth').onsubmit = async event => {
     await api('/session', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({password: $('pass').value}),
+      body: JSON.stringify({password: $('pass').value, deviceInvite}),
     });
+    deviceInvite = null;
+    hide('deviceHint');
     $('pass').value = '';
     await enter();
   } catch (error) {
@@ -111,6 +142,12 @@ function dimensions(w,h) {
   const factor=1024/Math.sqrt(w*h);
   return [w,h,...[w,h].map(n=>Math.max(16,16*Math.round(n*factor/16)))];
 }
+function sizeLabel(width, height) {
+  const label = document.createElement('bdi');
+  label.dir = 'ltr';
+  label.textContent = width + '×' + height;
+  return label;
+}
 function renderFiles() {
   selection.primary(files[0]);
   revoke(previews);previews=files.map(f=>url(f.blob));$('files').replaceChildren();
@@ -119,14 +156,19 @@ function renderFiles() {
   files.forEach((item,i)=>{
     const row=document.createElement('div');row.className='file';
     const img=new Image();img.src=previews[i];img.alt='';
-    const label=document.createElement('span');label.textContent=(i?'ייחוס '+i:'ראשית')+' · '+item.w+'×'+item.h;
+    const label=document.createElement('span');
+    label.append((i?'ייחוס '+i:'ראשית')+' · ', sizeLabel(item.w,item.h));
     const remove=document.createElement('button');remove.textContent='הסרה';remove.setAttribute('aria-label','הסרת '+label.textContent);
     remove.onclick=()=>{files.splice(i,1);renderFiles();};row.append(img,label,remove);
     const replace=document.createElement('label');replace.className='button';replace.textContent='החלפה';
     const input=document.createElement('input');input.type='file';input.accept='image/jpeg,image/png,image/webp';input.onchange=async()=>{try{if(input.files[0])files[i]=await inspect(input.files[0]);renderFiles();}catch(e){fail(e);}};
     replace.append(input);row.append(replace);$('files').append(row);
   });
-  if(files.length){const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);say('dimensions','מקור '+files[0].w+'×'+files[0].h+' · קלט '+w+'×'+h+' · פלט מתוכנן '+ow+'×'+oh);}
+  if(files.length){
+    const [w,h,ow,oh]=dimensions(files[0].w,files[0].h);
+    $('dimensions').replaceChildren('מקור ',sizeLabel(files[0].w,files[0].h),' · קלט ',sizeLabel(w,h),
+      ' · פלט מתוכנן ',sizeLabel(ow,oh));
+  }
   else say('dimensions','התמונה הראשונה היא המקור. אפשר לצרף עד שתי תמונות ייחוס.');
   hide('referenceNote',files.length<2);
 }
@@ -154,14 +196,14 @@ function options() {
 function encode(blob) {return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=()=>rej(new Error('קריאת קובץ נכשלה'));r.readAsDataURL(blob);});}
 function post(job, payload) {return new Promise((resolve,reject)=>{
   const xhr=new XMLHttpRequest();xhr.open('POST','/v1/jobs/'+job.id);xhr.setRequestHeader('Content-Type','application/json');
-  xhr.upload.onprogress=e=>{if(e.lengthComputable)stage('מעלה תמונות',e.loaded,e.total);};
-  xhr.upload.onload=()=>stage('בודק קבצים בשרת');
+  xhr.upload.onprogress=e=>{if(e.lengthComputable)stage('מעלה תמונות',e.loaded,e.total,'upload');};
+  xhr.upload.onload=()=>stage('בודק קבצים בשרת',undefined,undefined,'upload');
   xhr.onload=()=>{if(xhr.status<300 && xhr.status>=200){resolve();return;}const err=new Error('השליחה נכשלה');try{err.message=JSON.parse(xhr.responseText).detail;}catch{}err.status=xhr.status;reject(err);};
   xhr.onerror=xhr.ontimeout=()=>reject(new Error('החיבור לשרת נותק'));xhr.timeout=180000;xhr.send(JSON.stringify(payload));
 });}
 async function transmit() {
   if(sending || !current)return;sending=true; lock(true);hide('retry');hide('discard');hide('cancel');say('delay','');
-  try {stage('מכין את הקבצים להעלאה');const images=await Promise.all(current.files.map(f=>encode(f.blob)));stage('מעלה תמונות');
+  try {stage('מכין את הקבצים להעלאה',undefined,undefined,'upload');const images=await Promise.all(current.files.map(f=>encode(f.blob)));stage('מעלה תמונות',undefined,undefined,'upload');
     await post(current,{...current.options,images});
   } catch(e){if(e.status===401){loginView();return;}
     if(e.status>=400 && e.status<500){await terminal('failed',e.message);return;}say('delay','בודק אם השרת קיבל את הבקשה.');}
@@ -182,7 +224,7 @@ async function submit() {
 }
 $('submit').onclick=submit;
 async function terminal(status,message) {
-  stopTimer();lock(false);stage(message||phases[status]);['cancel','retry','discard'].forEach(i=>hide(i));
+  stopTimer();lock(false);$('status').dataset.phase=status;stage(message||phases[status]);['cancel','retry','discard'].forEach(i=>hide(i));
   if(current){current.status=status;await database('put',current);}
   localStorage.removeItem(idKey);say('delay','');
 }
@@ -190,7 +232,7 @@ function schedule(){clearTimeout(nextPoll);if(current && current.status==='pendi
 async function poll(){
   if(polling||sending||!current||current.status!=='pending')return;polling=true;
   try {const state=await (await api('/v1/jobs/'+current.id)).json();hide('retry');hide('discard');
-    stage((phases[state.stage]||'ממתין לשרת')+(state.total?' · '+state.completed+' / '+state.total:''),state.completed,state.total);
+    stage((phases[state.stage]||'ממתין לשרת')+(state.total?' · '+state.completed+' / '+state.total:''),state.completed,state.total,state.stage);
     hide('cancel',state.stage!=='queued');
     const age=Date.now()/1000-(state.updated||state.created);
     say('delay',age>90?'השרת עדיין לא דיווח על שלב חדש. אין לשלוח שוב; אפשר לצאת ולחזור לעריכה.':state.stage==='loading'?'המודל נטען לזיכרון. בהפעלה קרה ייתכן עיכוב.':state.inputs>1?'עריכה עם תמונת ייחוס עשויה להימשך יותר זמן.':'');
@@ -207,7 +249,7 @@ $('cancel').onclick=async()=>{try{await api('/v1/jobs/'+current.id,{method:'DELE
 $('retry').onclick=transmit;$('discard').onclick=()=>terminal('failed','המשימה נסגרה במכשיר');
 async function finish(state) {
   if(finishing)return;finishing=true;
-  try {stage('מוריד את התוצאה'); const outputs=[];
+  try {stage('מוריד את התוצאה',undefined,undefined,'done'); const outputs=[];
     for(let i=0;i<state.count;i++)outputs.push(await (await api('/v1/jobs/'+current.id+'/output/'+i)).blob());
     const completed={...current,status:'done',outputs,seed:state.seed,seconds:state.seconds};
     try{await database('put',completed);}catch{say('error','אין די מקום להיסטוריה. אפשר להוריד את התוצאה כעת.');}
@@ -221,7 +263,13 @@ async function showResult(job){
 }
 function resetCompare(){hide('before');hide('slideLabel');$('viewer').classList.remove('side','zoom');$('before').style.clipPath='';}
 function select(i) {
-  index=i;resetCompare();$('after').onload=()=>{say('meta',$('after').naturalWidth+'×'+$('after').naturalHeight+' · PNG · '+displayed.seconds+' שנ׳ · Seed '+displayed.seed);};
+  index=i;resetCompare();
+  const result = $('after');
+  result.onload=()=>{
+    const {naturalWidth: width, naturalHeight: height} = result;
+    $('viewer').style.setProperty('--result-ratio', String(width / height));
+    $('meta').replaceChildren(sizeLabel(width,height),' · PNG · '+displayed.seconds+' שנ׳ · Seed '+displayed.seed);
+  };
   $('after').src=resultUrls[i];$('before').src=resultUrls.at(-1);$('download').href=resultUrls[i];
   [...$('switcher').children].forEach((b,n)=>b.setAttribute('aria-pressed',String(n===i)));
   hide('share',!navigator.canShare?.({files:[new File([displayed.outputs[i]],'qwen-edit.png',{type:'image/png'})]}));
@@ -260,8 +308,8 @@ $('openHistory').onclick=async()=>{
   }catch(e){fail(e);}
 };
 $('closeHistory').onclick=()=>$('history').close();
-function connectivity(){hide('network',false);say('network',navigator.onLine?'החיבור חזר.':'אין חיבור לאינטרנט. המשימה שכבר התקבלה ממשיכה בשרת.');if(navigator.onLine){if(!$('login').hidden){api('/session').then(enter).catch(()=>{});}else poll();}}
+function connectivity(){hide('network',false);say('network',navigator.onLine?'החיבור חזר.':'אין חיבור לאינטרנט. המשימה שכבר התקבלה ממשיכה בשרת.');if(navigator.onLine && !deviceInvite){if(!$('login').hidden){api('/session').then(enter).catch(()=>{});}else poll();}}
 window.addEventListener('online',connectivity);window.addEventListener('offline',connectivity);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-try{await api('/session');await enter();}catch(e){if(e.status===401)loginView();else{loginView();say('loginError','השרת אינו זמין. יש להתחבר לאינטרנט ולנסות שוב.');}}
+try{if(deviceInvite){loginView();}else{await api('/session');await enter();}}catch(e){if(e.status===401)loginView();else{loginView();say('loginError','השרת אינו זמין. יש להתחבר לאינטרנט ולנסות שוב.');}}

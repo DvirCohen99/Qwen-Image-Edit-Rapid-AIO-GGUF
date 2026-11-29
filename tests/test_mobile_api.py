@@ -1,6 +1,7 @@
 import base64
 import concurrent.futures
 import io
+import hashlib
 from pathlib import Path
 import time
 import unittest
@@ -116,3 +117,29 @@ class SelectionTests(unittest.TestCase):
         result=apply_selection(image,changed,polygons(shape))
         self.assertEqual(result.getpixel((20,15)),(0,0,255))
         self.assertEqual(result.getpixel((2,2)),(255,0,0))
+
+
+class DeviceLoginTests(unittest.TestCase):
+    def test_device_invite_pin_and_logout(self):
+        invite = "f" * 43
+        digest = hashlib.sha256(invite.encode()).hexdigest()
+        app = build_api(None, "original-password", ".", device_digest=digest)
+        web = TestClient(app, base_url="https://studio.test")
+        self.assertEqual(web.post("/session", json={"password": "Dv"}).status_code, 401)
+        self.assertEqual(web.post("/session", json={"password": "Dv", "deviceInvite": "x"*43}).status_code, 401)
+        self.assertEqual(web.post("/session", json={"password": "dv", "deviceInvite": invite}).status_code, 401)
+        enrolled = web.post("/session", json={"password": "Dv", "deviceInvite": invite})
+        self.assertEqual(enrolled.status_code, 204)
+        self.assertNotIn(invite, str(enrolled.headers))
+        self.assertEqual(len(enrolled.headers.get_list("set-cookie")), 2)
+        for cookie in enrolled.headers.get_list("set-cookie"):
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("Secure", cookie)
+            self.assertIn("SameSite=strict", cookie)
+        self.assertEqual(web.get("/session").status_code, 200)
+        web.delete("/session")
+        self.assertEqual(web.get("/session").status_code, 401)
+        self.assertEqual(web.post("/session", json={"password": "Dv"}).status_code, 204)
+        fresh = TestClient(app, base_url="https://studio.test")
+        self.assertEqual(fresh.get("/session", headers={"authorization": "Bearer Dv"}).status_code, 401)
+        self.assertEqual(fresh.post("/session", json={"password": "original-password"}).status_code, 204)

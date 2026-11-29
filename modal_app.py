@@ -177,6 +177,14 @@ class Model:
                     "lighting change, including its direction and natural shadows."
                 )
                 hints["portrait_conditioning"] = True
+                hints["portrait_box"] = list(box)
+        automatic = payload.get("automatic_photo_scope")
+        if automatic == "scene":
+            from common.photo_routing import SCENE_LIGHT_GUIDANCE
+
+            prompt += SCENE_LIGHT_GUIDANCE
+        if automatic:
+            hints["automatic_photo_scope"] = automatic
         outputs = run_edit(
             self.pipe,
             images,
@@ -273,6 +281,18 @@ def process_job(payload: dict, key: str):
                 report(key, "failed", error=str(exc))
                 return {}
             payload = {**payload, "garment_mask": pil_to_b64(selected)}
+        else:
+            from common.photo_routing import automatic_scope, configure_automatic_photo
+
+            scope = automatic_scope(payload)
+            if scope:
+                report(key, "preparing")
+                try:
+                    payload = configure_automatic_photo(payload, scope)
+                except Exception:
+                    import logging
+
+                    logging.exception("Automatic photo preparation unavailable")
         report(key, "allocating")
         result = Model().generate.remote(payload, key)
         refine_photo_skin(payload, result)

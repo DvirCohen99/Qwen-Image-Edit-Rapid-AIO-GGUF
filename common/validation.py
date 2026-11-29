@@ -44,19 +44,20 @@ def validate_payload(payload):
     shapes = polygons(payload.get("selection"))
     garment = payload.get("garment_mask")
     target = payload.get("mask_target", "garment")
-    if target not in ("garment", "background", "skin"):
+    if target not in ("garment", "background", "skin", "portrait"):
         raise ValueError("Invalid smart selection target")
+    skin_target = target in ("skin", "portrait")
     if "mask_target" in payload and garment is None:
         raise ValueError("A smart selection requires a mask")
     if garment is not None:
         if shapes:
             raise ValueError("Use one selection mode")
-        garment_mask(garment, kind="skin" if target == "skin" else "garment")
-    default_profile = "precision" if target == "skin" else ("realism" if garment else "preview")
+        garment_mask(garment, kind="skin" if skin_target else "garment")
+    default_profile = "precision" if skin_target else ("realism" if garment else "preview")
     profile = payload.get("quality_profile", default_profile)
     if profile not in ("preview", "realism", "precision"):
         raise ValueError("Invalid quality profile")
-    if target == "skin" and profile != "precision":
+    if skin_target and profile != "precision":
         raise ValueError("Skin selection requires precision")
     if profile != "preview" and not garment:
         if not shapes or not selection_mask(primary_size, shapes)[0].getbbox():

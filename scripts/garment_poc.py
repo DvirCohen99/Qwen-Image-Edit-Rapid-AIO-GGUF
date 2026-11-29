@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageEnhance, ImageOps
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageStat
 from playwright.sync_api import expect, sync_playwright
 from skimage import data
 
@@ -15,6 +15,12 @@ from common.selection import selection_mask
 
 
 def cases():
+    if os.getenv("STUDIO_PORTRAIT_POC") == "1":
+        with Image.open(Path(os.environ["STUDIO_BASELINE_RESULTS"]) / "low-light-original.png") as source:
+            portrait = source.convert("RGB")
+        return [("low-light", portrait,
+                 "Lift the shadows on the person's face slightly, keeping the original light direction, "
+                 "skin texture, expression and color.", (.44, .25), None, "portrait")]
     astronaut = Image.fromarray(data.astronaut())  # Eileen Collins, NASA.
     with Image.open(os.environ["STUDIO_FULL_BODY_FIXTURE"]) as source:
         full_body = ImageOps.exif_transpose(source).convert("RGB")
@@ -83,7 +89,7 @@ def run(endpoint, password, revision):
                     state = admitted.json()
                     if state["stage"] != stage:
                         stage = state["stage"]
-                        print("FABRIC_BROWSER_STAGE", name, stage, flush=True)
+                        print("BROWSER_EDIT_STAGE", name, stage, flush=True)
                     if stage == "done":
                         break
                     if stage in ("failed", "cancelled"):
@@ -135,12 +141,11 @@ def run(endpoint, password, revision):
                 page.locator("#garment").click()
                 status = page.locator("#garmentStatus")
                 try:
-                    expect(status).to_contain_text(
-                        "הקש על הרקע" if target == "background" else "הקש על הבגד", timeout=40000)
+                    choose = {"background": "הקש על הרקע", "portrait": "הקש על הפנים"}
+                    feedback = {"background": "הרקע המסומן יוחלף", "portrait": "עור הפנים מסומן"}
+                    expect(status).to_contain_text(choose.get(target, "הקש על הבגד"), timeout=40000)
                     tap([seed_point])
-                    expect(status).to_contain_text(
-                        "הרקע המסומן יוחלף" if target == "background" else "הבגד המסומן יוחלף",
-                        timeout=3000)
+                    expect(status).to_contain_text(feedback.get(target, "הבגד המסומן יוחלף"), timeout=3000)
                 except AssertionError:
                     if not outline:
                         raise
@@ -166,6 +171,9 @@ def run(endpoint, password, revision):
                 assert ImageChops.difference(old_source, original).getbbox() is None
                 baseline_metrics = cached[name]["baseline"]
                 baseline_path = baseline_root / f"{name}-baseline.png"
+                if target == "portrait":
+                    baseline_metrics = cached[name]["local"]
+                    baseline_path = baseline_root / f"{name}-local.png"
             else:
                 page.locator("#resetShape").evaluate("(button)=>button.click()")
                 if not advanced.evaluate("(panel)=>panel.open"):
@@ -192,10 +200,39 @@ def run(endpoint, password, revision):
             reports[name] = {"local": local_metrics, "baseline": baseline_metrics}
             sheet = Image.new("RGB", (1050, 350))
             baseline_image = Image.open(baseline_path).convert("RGB")
-            for index, image in enumerate((original, baseline_image, local)):
-                sheet.paste(ImageOps.contain(image, (350, 350)), (350 * index, 0))
+            if target == "portrait":
+                assert local_metrics.get("portrait_conditioning")
+                assert scoped["mask_target"] == "portrait"
+                common_region = ImageChops.multiply(mask, Image.open(baseline_root / f"{name}-mask.png").convert("L"))
+                common_region = common_region.filter(ImageFilter.MinFilter(9)).point([0] * 128 + [255] * 128)
+                assert common_region.histogram()[255] > 100
+                local_metrics["portrait_comparison"] = portrait_comparison(original, baseline_image, local, common_region)
+                face = mask.getbbox()
+                for index, image in enumerate((original, baseline_image, local)):
+                    close = image.crop(face)
+                    sheet.paste(ImageOps.contain(close, (350, 350)), (350 * index, 0))
+            else:
+                for index, image in enumerate((original, baseline_image, local)):
+                    sheet.paste(ImageOps.contain(image, (350, 350)), (350 * index, 0))
             sheet.save(root / f"{name}-comparison.jpg", quality=90)
             print("REALISM_CASE", name, json.dumps(reports[name]), flush=True)
         browser.close()
     assert reports, "No evaluation cases ran"
     (root / "garment-metrics.json").write_text(json.dumps({"revision": revision, "cases": reports}, indent=2))
+
+
+def portrait_comparison(source, baseline, candidate, region):
+    def detail(image):
+        luma = image.convert("L")
+        return ImageChops.subtract(luma, luma.filter(ImageFilter.GaussianBlur(2.1)), offset=128)
+
+    def error(reference, edit):
+        return ImageStat.Stat(ImageChops.difference(reference, detail(edit)), region).mean[0]
+
+    source_detail = detail(source)
+    source_brightness = ImageStat.Stat(source.convert("L"), region).mean[0]
+    before = ImageStat.Stat(baseline.convert("L"), region).mean[0] - source_brightness
+    after = ImageStat.Stat(candidate.convert("L"), region).mean[0] - source_brightness
+    return {"baseline_detail_error": round(error(source_detail, baseline), 3),
+            "candidate_detail_error": round(error(source_detail, candidate), 3),
+            "baseline_shadow_lift": round(before, 2), "candidate_shadow_lift": round(after, 2)}

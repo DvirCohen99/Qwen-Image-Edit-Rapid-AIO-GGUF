@@ -235,3 +235,29 @@ class GarmentTest(unittest.TestCase):
         refined, stats = refine_skin(original, output, Image.new("L", original.size, 255), skin, skin, 42)
         self.assertIs(refined, output)
         self.assertEqual(stats, {"preserved": 0, "matched": 0, "enhanced": 0})
+
+
+    def test_portrait_selection_cannot_include_body_or_background(self):
+        from common.skin_match import limit_portrait_selection
+
+        actual_face = Image.new("L", (512, 512))
+        ImageDraw.Draw(actual_face).rectangle((202, 90, 302, 204), fill=255)
+        accepted = limit_portrait_selection(Image.new("L", (256, 256), 255), actual_face)
+        self.assertEqual(accepted.getbbox(), actual_face.resize((256, 256), Image.Resampling.NEAREST).getbbox())
+        only_body = Image.new("L", (256, 256))
+        ImageDraw.Draw(only_body).rectangle((40, 135, 220, 240), fill=255)
+        with self.assertRaises(ValueError):
+            limit_portrait_selection(only_body, actual_face)
+
+    def test_portrait_crops_natively_with_context_and_uses_precision(self):
+        photo = Image.new("RGB", (512, 512), (121, 115, 105))
+        mask = Image.new("L", (256, 256))
+        ImageDraw.Draw(mask).rectangle((100, 74, 152, 134), fill=255)
+        box, cropped, local_mask = prepare_garment(photo, mask, portrait=True)
+        _, ordinary, _ = prepare_garment(photo, mask)
+        self.assertEqual(cropped.tobytes(), photo.crop(box).tobytes())
+        self.assertLess(cropped.width * cropped.height, ordinary.width * ordinary.height)
+        self.assertGreater(cropped.width, local_mask.getbbox()[2] - local_mask.getbbox()[0])
+        payload = validate_payload({"images": [pil_to_b64(photo)], "prompt": "Lift the portrait shadows",
+                                    "garment_mask": pil_to_b64(mask), "mask_target": "portrait"})
+        self.assertEqual(payload["quality_profile"], "precision")

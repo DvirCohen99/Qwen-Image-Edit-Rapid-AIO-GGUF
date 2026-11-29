@@ -163,12 +163,20 @@ class Model:
             from common.garment import GARMENT_GUIDANCE, garment_mask, prepare_garment
             from common.selection import selection_mask
 
-            raster = (garment_mask(garment, kind="skin" if target == "skin" else "garment")
+            raster = (garment_mask(garment, kind="skin" if target in ("skin", "portrait") else "garment")
                       if garment else selection_mask(original.size, payload["selection"])[0])
-            box, images[0], mask = prepare_garment(original, raster)
+            box, images[0], mask = prepare_garment(original, raster, portrait=target == "portrait")
             hints = {"quality_profile": profile, "roi_size": list(images[0].size)}
             if target == "garment":
                 prompt += GARMENT_GUIDANCE
+            if target == "portrait":
+                prompt += (
+                    "\nKeep the photographed face, expression and camera perspective. Render skin with "
+                    "the same photographic texture scale as the source, fine irregular detail, subtle color "
+                    "variation and light falloff that follows the contours of the face. Preserve the requested "
+                    "lighting change, including its direction and natural shadows."
+                )
+                hints["portrait_conditioning"] = True
         outputs = run_edit(
             self.pipe,
             images,
@@ -249,9 +257,23 @@ def process_job(payload: dict, key: str):
         # Includes platform re-delivery. Spending again would violate idempotency.
         return {}
     records["call/" + key] = modal.current_function_call_id()
-    report(key, "allocating")
     start = time.monotonic()
     try:
+        if payload.get("mask_target") == "portrait":
+            from common.garment import garment_mask
+            from common.imgcodec import b64_to_pil, pil_to_b64
+            from common.skin_match import limit_portrait_selection, visible_skin
+
+            report(key, "preparing")
+            original = b64_to_pil(payload["images"][0])
+            requested = garment_mask(payload["garment_mask"], kind="skin")
+            try:
+                selected = limit_portrait_selection(requested, visible_skin(original, face_only=True))
+            except ValueError as exc:
+                report(key, "failed", error=str(exc))
+                return {}
+            payload = {**payload, "garment_mask": pil_to_b64(selected)}
+        report(key, "allocating")
         result = Model().generate.remote(payload, key)
         refine_photo_skin(payload, result)
     except Exception as exc:

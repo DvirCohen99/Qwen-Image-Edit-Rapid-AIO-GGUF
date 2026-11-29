@@ -1,102 +1,138 @@
-"""A fixed-Seed clothing replacement A/B through the candidate's mobile browser flow."""
+"""Compare matched mobile-browser edits at a fixed Seed on a temporary Modal app."""
 import base64
 import io
 import json
+import os
 import time
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageEnhance, ImageOps
 from playwright.sync_api import expect, sync_playwright
 from skimage import data
 
-PROMPT = (
-    "Replace the orange outer astronaut suit with a navy blue matte cotton flight jacket. "
-    "Keep the same silhouette, posture and coverage. Preserve the face, hands, hair, collar ring, "
-    "helmet, setting and light direction."
-)
+from common.selection import selection_mask
+
+
+def cases():
+    astronaut = Image.fromarray(data.astronaut())  # Eileen Collins, NASA.
+    with Image.open(os.environ["STUDIO_FULL_BODY_FIXTURE"]) as source:
+        full_body = ImageOps.exif_transpose(source).convert("RGB")
+    return [
+        ("half-body", astronaut, "Replace the orange outer astronaut suit with a navy matte cotton "
+         "flight jacket. Keep coverage, face, collar ring, helmet, and studio light.", (.35, .74), None),
+        ("close-up", astronaut.crop((112, 20, 360, 300)),
+         "Change only the background to neutral light gray matching the existing studio illumination. "
+         "Preserve the face, hair, clothing, and expression.", None,
+         [(.63, .01), (.99, .01), (.99, .59), (.79, .49), (.76, .38), (.87, .18)]),
+        ("full-body", full_body,
+         "Replace the visible coat with a dark charcoal wool coat of the same length and fit. "
+         "Keep the photograph in black and white. Preserve the person, pose, camera, and setting.",
+         None, [(.39, .26), (.61, .24), (.68, .39), (.64, .73), (.31, .76), (.32, .41)]),
+        ("low-light", ImageEnhance.Brightness(astronaut).enhance(.60),
+         "Lift the shadows on the person's face slightly, keeping the original light direction, "
+         "skin texture, expression and color.", None,
+         [(.43, .17), (.57, .17), (.60, .25), (.56, .34), (.47, .35), (.42, .29)]),
+        ("fabric", astronaut.crop((20, 246, 335, 490)),
+         "Change the orange cloth to red cotton twill with subtle woven texture and natural wrinkles. "
+         "Preserve the existing cut, patches, seams and studio light.", None,
+         [(.04, .13), (.86, .11), (.80, .45), (.60, .95), (.07, .95)]),
+    ]
 
 
 def run(endpoint, password, revision):
     root = Path("benchmark-results")
     root.mkdir(exist_ok=True)
-    original = Image.fromarray(data.astronaut())  # NASA public domain, Eileen Collins.
-    original_path = root / "garment-original.png"
-    original.save(original_path)
-    results = {}
+    reports = {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         device = browser.new_context(**playwright.devices["Pixel 7"], accept_downloads=True)
         health = device.request.get(endpoint + "/health", timeout=90000)
         assert health.ok and health.json()["release"] == revision
         page = device.new_page()
-        page.set_default_timeout(25000)
+        page.set_default_timeout(22000)
         page.goto(endpoint)
         page.locator("#pass").fill(password)
         page.locator("#auth button[type=submit]").click()
         expect(page.locator("#workspace")).to_be_visible()
-        page.locator("#pick").set_input_files(original_path)
-        page.locator("#seed").locator("xpath=ancestor::details/summary").click()
-        page.locator("#seed").fill("42")
-        page.locator("#prompt").fill(PROMPT)
-        page.locator("#permission").check()
+        advanced = page.locator("#seed").locator("xpath=ancestor::details")
+        advanced.locator("summary").click()
 
-        # Generate the mask before spending any GPU time; reuse it after the baseline.
-        page.locator("#area summary").click()
-        page.locator("#garment").click()
-        expect(page.locator("#garmentStatus")).to_contain_text("הקש על הבגד", timeout=65000)
-        canvas = page.locator("#outline")
-        bounds = canvas.bounding_box()
-        canvas.click(position={"x": .35 * bounds["width"], "y": .74 * bounds["height"]})
-        expect(page.locator("#garmentStatus")).to_contain_text("הבגד המסומן יוחלף")
-        expect(page.locator("#dimensions bdi").last).to_have_text("512×512")
-        # Keep the ready mask in the UI until the first job has completed.
-        page.locator("#prompt").scroll_into_view_if_needed()
-
-        def render(mode):
+        def render(name, mode):
             started = time.monotonic()
             with page.expect_response(lambda res: res.request.method == "POST" and
-                                      "/v1/jobs/" in res.url, timeout=45000) as posted:
+                                      "/v1/jobs/" in res.url, timeout=40000) as posted:
                 page.locator("#submit").evaluate("(button)=>{button.click();button.click()}")
             response = posted.value
             assert response.status == 202, response.status
-            expect(page.locator("#result")).to_be_visible(timeout=150000)
+            expect(page.locator("#result")).to_be_visible(timeout=130000)
             state = device.request.get(response.url).json()
             assert state["stage"] == "done" and state["seed"] == 42 and state["count"] == 1
-            downloaded = device.request.get(response.url + "/output/0")
-            assert downloaded.ok
-            file = root / f"garment-{mode}.png"
+            page.wait_for_function("document.querySelector('#download').href.startsWith('blob:')")
+            output = root / f"{name}-{mode}.png"
             with page.expect_download() as event:
                 page.locator("#download").evaluate("(button)=>button.click()")
-            event.value.save_as(file)
-            assert file.read_bytes() == downloaded.body()
-            results[mode] = {**state["metrics"], "wall_seconds": round(time.monotonic() - started, 2)}
-            return response.request.post_data_json
+            event.value.save_as(output)
+            assert output.read_bytes() == device.request.get(response.url + "/output/0").body()
+            return {**state["metrics"], "wall_seconds": round(time.monotonic() - started, 2)}, response.request.post_data_json
 
-        scoped = render("local")
-        assert scoped["garment_mask"]
-        base_mask = Image.open(io.BytesIO(base64.b64decode(scoped["garment_mask"]))).convert("L")
-        page.locator("#original").evaluate("(button)=>button.click()")
-        expect(page.locator("#preview")).to_be_visible()
-        page.locator("#prompt").fill(PROMPT)
-        page.locator("#resetShape").evaluate("(button)=>button.click()")
-        baseline = render("baseline")
-        assert not baseline.get("garment_mask")
+        for name, original, prompt, seed_point, outline in cases():
+            original_path = root / f"{name}-original.png"
+            original.save(original_path)
+            if page.locator("#files button").count():
+                page.locator("#files button").first.evaluate("(button)=>button.click()")
+            page.locator("#pick").set_input_files(original_path)
+            page.locator("#qualityProfile").select_option("precision")
+            page.locator("#seed").fill("42")
+            page.locator("#prompt").fill(prompt)
+            page.locator("#permission").check()
+            if not page.locator("#area").evaluate("(panel)=>panel.open"):
+                page.locator("#area summary").click()
+            if seed_point:
+                page.locator("#garment").click()
+                expect(page.locator("#garmentStatus")).to_contain_text("הקש על הבגד", timeout=65000)
+            else:
+                page.locator("#draw").click()
+            canvas = page.locator("#outline")
+            frame = canvas.bounding_box()
+            for x, y in [seed_point] if seed_point else outline:
+                canvas.click(position={"x": x * frame["width"], "y": y * frame["height"]})
+            if seed_point:
+                expect(page.locator("#garmentStatus")).to_contain_text("הבגד המסומן יוחלף")
+            else:
+                page.locator("#closeShape").click()
+            local_metrics, scoped = render(name, "local")
+            if name == "half-body":
+                expect(page.locator("#result")).to_have_attribute("data-pose-review", "done", timeout=25000)
+            if seed_point:
+                with Image.open(io.BytesIO(base64.b64decode(scoped["garment_mask"]))) as encoded:
+                    mask = encoded.convert("L").resize(original.size, Image.Resampling.NEAREST)
+            else:
+                mask = selection_mask(original.size, scoped["selection"])[0]
+            mask.save(root / f"{name}-mask.png")
+
+            page.locator("#original").evaluate("(button)=>button.click()")
+            expect(page.locator("#result")).to_be_hidden()
+            page.locator("#resetShape").evaluate("(button)=>button.click()")
+            page.locator("#qualityProfile").select_option("preview")
+            baseline_metrics, baseline = render(name, "baseline")
+            assert not baseline.get("garment_mask") and not baseline["selection"]
+            assert scoped["prompt"] == baseline["prompt"]
+            page.locator("#original").evaluate("(button)=>button.click()")
+            expect(page.locator("#result")).to_be_hidden()
+
+            local = Image.open(root / f"{name}-local.png").convert("RGB")
+            assert local.size == original.size
+            delta = ImageChops.difference(local, original)
+            assert delta.getbbox(), f"{name}: No pixels changed"
+            exterior = mask.point([255] + [0] * 255).convert("RGB")
+            assert ImageChops.multiply(delta, exterior).getbbox() is None
+            local_metrics["exterior_pixels_changed"] = 0
+            reports[name] = {"local": local_metrics, "baseline": baseline_metrics}
+            sheet = Image.new("RGB", (1050, 350))
+            baseline_image = Image.open(root / f"{name}-baseline.png").convert("RGB")
+            for index, image in enumerate((original, baseline_image, local)):
+                sheet.paste(ImageOps.contain(image, (350, 350)), (350 * index, 0))
+            sheet.save(root / f"{name}-comparison.jpg", quality=90)
+            print("REALISM_CASE", name, json.dumps(reports[name]), flush=True)
         browser.close()
-
-    local = Image.open(root / "garment-local.png").convert("RGB")
-    baseline_image = Image.open(root / "garment-baseline.png").convert("RGB")
-    assert local.size == original.size
-    mask = base_mask.resize(original.size, Image.Resampling.NEAREST)
-    difference = ImageChops.difference(local, original)
-    assert difference.getbbox(), "No garment pixels changed"
-    outside = ImageChops.multiply(difference, ImageChops.invert(mask).convert("RGB"))
-    assert outside.getbbox() is None, "Pixels outside the accepted mask changed"
-    results["local"]["exterior_pixels_changed"] = 0
-    results["mask_coverage"] = round(mask.histogram()[255] / (mask.width * mask.height), 4)
-    results["revision"] = revision
-    sheet = Image.new("RGB", (1200, 400))
-    for index, image in enumerate((original, baseline_image, local)):
-        sheet.paste(ImageOps.contain(image, (400, 400)), (400 * index, 0))
-    sheet.save(root / "garment-comparison.jpg", quality=90)
-    (root / "garment-metrics.json").write_text(json.dumps(results, indent=2))
-    print("GARMENT_POC", json.dumps(results), flush=True)
+    (root / "garment-metrics.json").write_text(json.dumps({"revision": revision, "cases": reports}, indent=2))

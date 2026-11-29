@@ -59,7 +59,7 @@ byId('garment').onclick=async()=>{
     await preview.decode();
     const detected = await recognizeGarments(preview);
     if (request !== revision) return;
-    if (!detected.includes(4)) {
+    if (!detected.labels.includes(4)) {
       status('לא זוהה בגד ברור. אפשר לסמן אזור ידנית.');
       return;
     }

@@ -140,10 +140,18 @@ class Model:
         original = images[0]
         prompt = payload["prompt"]
         garment = payload.get("garment_mask")
-        if garment:
+        profile = payload.get("quality_profile", "preview")
+        local = bool(garment) or profile != "preview"
+        hints = {}
+        if local:
             from common.garment import GARMENT_GUIDANCE, garment_mask, prepare_garment
-            box, images[0], mask = prepare_garment(original, garment_mask(garment))
-            prompt += GARMENT_GUIDANCE
+            from common.selection import selection_mask
+
+            raster = garment_mask(garment) if garment else selection_mask(original.size, payload["selection"])[0]
+            box, images[0], mask = prepare_garment(original, raster)
+            hints = {"quality_profile": profile, "roi_size": list(images[0].size)}
+            if garment:
+                prompt += GARMENT_GUIDANCE
         outputs = run_edit(
             self.pipe,
             images,
@@ -156,13 +164,16 @@ class Model:
             progress=(lambda stage, **info: report(key, stage, **info)) if key else None,
         )
         report(key, "saving")
-        if garment:
-            from common.garment import composite_garment
-            outputs = [composite_garment(original, img, box, mask) for img in outputs]
+        if local:
+            from common.garment import composite_garment, inspect_local_edit
+            outputs = [composite_garment(original, img, box, mask, preserve_texture=profile == "precision")
+                       for img in outputs]
+            hints["reviews"] = [inspect_local_edit(original, img, box, mask) for img in outputs]
         elif payload.get("selection"):
             from common.selection import apply_selection
             outputs = [apply_selection(images[0], img, payload["selection"]) for img in outputs]
-        return {"images": [pil_to_b64(img) for img in outputs], "sizes": [list(img.size) for img in outputs], "seed": seed}
+        return {"images": [pil_to_b64(img) for img in outputs], "sizes": [list(img.size) for img in outputs],
+                "seed": seed, "edit_metrics": hints}
 
     @modal.method()
     def benchmark(self, payload: dict) -> dict:
@@ -201,6 +212,7 @@ class Model:
             "cuda": str(torch.version.cuda),
             "scheduler": type(self.pipe.scheduler).__name__,
             "sizes": result.pop("sizes"),
+            **result.pop("edit_metrics"),
         }
         return result
 

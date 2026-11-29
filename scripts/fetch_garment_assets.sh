@@ -12,3 +12,6 @@ curl -fsSL --retry 2 --max-time 90 \
   -o "$destination/garment.tflite"
 printf '%s  %s\n' c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0 \
   "$destination/garment.tflite" | sha256sum --check --status
+curl -fsSL --retry 2 --max-time 90 \
+  https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task \
+  -o "$destination/pose.task"

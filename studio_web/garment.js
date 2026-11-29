@@ -1,12 +1,17 @@
 const side = 256;
 const clothes = 4;
-let loading;
+const assets = '/garment-assets';
+let loading, positioning;
+
+async function vision() {
+  const bundle = await import(assets + '/vision_bundle.mjs');
+  return {bundle, files: await bundle.FilesetResolver.forVisionTasks(assets + '/wasm')};
+}
 
 async function segmenter() {
-  const base = '/garment-assets';
-  const {FilesetResolver, ImageSegmenter} = await import(base + '/vision_bundle.mjs');
-  return ImageSegmenter.createFromOptions(await FilesetResolver.forVisionTasks(base + '/wasm'), {
-    baseOptions: {modelAssetPath: base + '/garment.tflite', delegate: 'CPU'},
+  const {bundle, files} = await vision();
+  return bundle.ImageSegmenter.createFromOptions(files, {
+    baseOptions: {modelAssetPath: assets + '/garment.tflite', delegate: 'CPU'},
     runningMode: 'IMAGE',
     outputCategoryMask: true,
     outputConfidenceMasks: false,
@@ -18,18 +23,19 @@ export async function recognizeGarments(image) {
   const model = await loading;
   const input = document.createElement('canvas');
   input.width = input.height = side;
-  input.getContext('2d').drawImage(image, 0, 0, side, side);
+  const context = input.getContext('2d', {willReadFrequently: true});
+  context.drawImage(image, 0, 0, side, side);
   const result = model.segment(input);
   try {
     const mask = result.categoryMask;
     if (mask?.width !== side || mask.height !== side) throw new Error('Invalid garment map');
-    return new Uint8Array(mask.getAsUint8Array());
+    return {labels: new Uint8Array(mask.getAsUint8Array()), pixels: context.getImageData(0, 0, side, side).data};
   } finally {
     result.close();
   }
 }
 
-export function selectGarment(labels, x, y) {
+export function selectGarment({labels, pixels}, x, y) {
   const start = Math.min(side - 1, Math.floor(y * side)) * side +
     Math.min(side - 1, Math.floor(x * side));
   if (labels[start] !== clothes) return null;
@@ -52,6 +58,30 @@ export function selectGarment(labels, x, y) {
     if (pixel < labels.length - side) add(pixel + side);
   }
   if (end < 24 || end > labels.length * .9) return null;
+  // Recover a narrow fringe only when it closely matches adjacent garment fibers.
+  // Never expand into protected skin, hair, or another connected component.
+  let first = 0;
+  for (let ring = 0; ring < 2; ring++) {
+    const limit = end;
+    function extend(from, to) {
+      if (selected[to] || ![0, 5].includes(labels[to])) return;
+      const a = from * 4, b = to * 4;
+      const dr = pixels[a] - pixels[b], dg = pixels[a + 1] - pixels[b + 1], db = pixels[a + 2] - pixels[b + 2];
+      if (dr * dr + dg * dg + db * db > 38 ** 2) return;
+      if (Math.abs(dr - dg) + Math.abs(dg - db) > 21) return;
+      queue[end++] = to;
+      selected[to] = 1;
+    }
+    for (let index = first; index < limit; index++) {
+      const from = queue[index], column = from % side;
+      if (column > 0) extend(from, from - 1);
+      if (column < side - 1) extend(from, from + 1);
+      if (from >= side) extend(from, from - side);
+      if (from < labels.length - side) extend(from, from + side);
+    }
+    first = limit;
+  }
+  if (end > labels.length * .9) return null;
 
   const mask = document.createElement('canvas');
   mask.width = mask.height = side;
@@ -83,4 +113,41 @@ export async function garmentOverlay(encoded) {
   }
   context.putImageData(pixels, 0, 0);
   return overlay;
+}
+
+
+async function poseLandmarker() {
+  const {bundle, files} = await vision();
+  return bundle.PoseLandmarker.createFromOptions(files, {
+    baseOptions: {modelAssetPath: assets + '/pose.task', delegate: 'CPU'},
+    runningMode: 'IMAGE',
+    numPoses: 1,
+  });
+}
+
+export async function assessPose(source, output) {
+  positioning ??= poseLandmarker().catch(error => {positioning = null; throw error;});
+  const detector = await positioning;
+  const urls = [source, output].map(blob => URL.createObjectURL(blob));
+  try {
+    const poses = [];
+    for (const url of urls) {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      poses.push(detector.detect(image).landmarks[0]);
+    }
+    const [before, after] = poses;
+    if (!before || !after) return before ? 'pose_uncertain' : null;
+    const indices = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+    let drift = 0;
+    for (const index of indices) {
+      const first = before[index], next = after[index];
+      if (first.visibility < .65 || next.visibility < .65) continue;
+      if (Math.hypot(first.x - next.x, first.y - next.y) > .065) drift++;
+    }
+    return drift >= 3 ? 'pose_drift' : null;
+  } finally {
+    urls.forEach(url => URL.revokeObjectURL(url));
+  }
 }

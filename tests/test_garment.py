@@ -53,3 +53,24 @@ class GarmentTest(unittest.TestCase):
         box, image, _ = prepare_garment(original, mask)
         self.assertEqual(box[2:], original.size)
         self.assertLessEqual(image.width / image.height, 8)
+
+    def test_precision_profiles_keep_legacy_default_and_reject_incomplete_requests(self):
+        base = {"images": [pil_to_b64(Image.new("RGB", (640, 480)))], "prompt": "Edit the jacket"}
+        self.assertEqual(validate_payload(base)["quality_profile"], "preview")
+        for invalid in ("maximum", "precision", "realism"):
+            with self.assertRaises(ValueError):
+                validate_payload({**base, "quality_profile": invalid})
+        shape = [[(.2, .2), (.8, .2), (.8, .7)]]
+        shape = [[list(point) for point in area] for area in shape]
+        self.assertEqual(validate_payload({**base, "quality_profile": "precision",
+                                           "selection": shape})["quality_profile"], "precision")
+
+    def test_precision_texture_does_not_reintroduce_old_fabric_colors(self):
+        from common.garment import restore_texture, inspect_local_edit
+
+        source = Image.new("RGB", (32, 32), (201, 119, 23))
+        replacement = Image.new("RGB", (32, 32), (26, 54, 94))
+        self.assertEqual(restore_texture(source, replacement).tobytes(), replacement.tobytes())
+        mask = Image.new("L", source.size, 255)
+        report = inspect_local_edit(source, source.copy(), (0, 0, 32, 32), mask)
+        self.assertEqual(report["warning"], "weak_edit")

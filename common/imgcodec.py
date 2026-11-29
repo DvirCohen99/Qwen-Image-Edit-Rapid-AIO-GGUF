@@ -64,10 +64,10 @@ def limit_size(img: Image.Image, max_side: int = MAX_INPUT_SIDE) -> Image.Image:
     scale = max_side / longest
     return img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
 
-def output_size(size):
-    """Approx. one megapixel on Qwen's 16-pixel latent grid, based on the primary."""
+def output_size(size, *, grid=16):
+    """Approx. one megapixel on the engine's latent grid, based on the primary."""
     w, h = size
     if max(w, h) / min(w, h) > 8:
         raise ValueError("Aspect ratios greater than 8:1 are unsupported")
     scale = 1024 / math.sqrt(w * h)
-    return tuple(max(16, int(math.floor(n * scale / 16 + 0.5)) * 16) for n in (w, h))
+    return tuple(max(grid, int(math.floor(n * scale / grid + 0.5)) * grid) for n in (w, h))

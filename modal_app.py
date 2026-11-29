@@ -27,18 +27,22 @@ import time
 
 import modal
 
-APP_NAME = "qwen-image-edit-rapid"
+PRODUCTION_APP = "qwen-image-edit-rapid"
+OMNI_EVALUATION = os.getenv("STUDIO_OMNI_EVAL") == "1"
+APP_NAME = "qwen-image-edit-omni-eval" if OMNI_EVALUATION else PRODUCTION_APP
 CACHE_DIR = "/cache"
 GPU_TYPE = os.environ.get("MODAL_GPU") or "L40S"
 GPU_CPU = float(os.environ.get("MODAL_CPU") or "4")
 GPU_MEMORY = int(os.environ.get("MODAL_MEMORY_MIB") or "49152")
 GPU_IDLE = int(os.environ.get("MODAL_GPU_IDLE_SECONDS") or "30")
+if OMNI_EVALUATION:
+    GPU_TYPE, GPU_CPU, GPU_MEMORY, GPU_IDLE = "L40S", 4, 49152, 3
 if not 0.125 <= GPU_CPU <= 32 or not 8192 <= GPU_MEMORY <= 262144 or not 2 <= GPU_IDLE <= 3600:
     raise ValueError("Invalid Modal resource configuration")
 
 MAX_SEED = 2**31 - 1
 
-hf_cache = modal.Volume.from_name(f"{APP_NAME}-hf-cache", create_if_missing=True)
+hf_cache = modal.Volume.from_name(f"{PRODUCTION_APP}-hf-cache", create_if_missing=True)
 
 # Deploy-time configuration forwarded into the containers.
 model_env = {
@@ -66,18 +70,21 @@ gpu_image = (
         "huggingface_hub==2.5.0",
     )
     .env({"HF_HOME": CACHE_DIR})
-    .add_local_python_source("common")
 )
+if OMNI_EVALUATION:
+    gpu_image = gpu_image.pip_install("peft==0.20.0").env({"HF_HUB_OFFLINE": "1", "STUDIO_OMNI_EVAL": "1"})
+gpu_image = gpu_image.add_local_python_source("common")
 
 web_image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("fastapi[standard]", "pillow")
-    .env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local")})
+    .env({"STUDIO_RELEASE": os.getenv("STUDIO_REVISION") or os.getenv("GITHUB_SHA", "local"),
+          **({"STUDIO_OMNI_EVAL": "1"} if OMNI_EVALUATION else {})})
     .add_local_dir("studio_web", remote_path="/studio_web")
     .add_local_python_source("common")
 )
 
-app = modal.App(APP_NAME)
+app = modal.App(APP_NAME, tags={"purpose": "chatr-omni-research-eval"}) if OMNI_EVALUATION else modal.App(APP_NAME)
 records = modal.Dict.from_name(APP_NAME + "-studio-jobs-v1", create_if_missing=True)
 
 
@@ -97,15 +104,18 @@ def report(key, stage, **fields):
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
     retries=0,
-    startup_timeout=600,
-    timeout=600,
+    startup_timeout=180 if OMNI_EVALUATION else 600,
+    timeout=180 if OMNI_EVALUATION else 600,
     scaledown_window=GPU_IDLE,
 )
 class Model:
     pipe = None
 
     def load(self):
-        from common.inference import load_pipeline
+        if OMNI_EVALUATION:
+            from common.omni import load_pipeline
+        else:
+            from common.inference import load_pipeline
 
         import logging
         import time
@@ -119,7 +129,8 @@ class Model:
             "Model ready: GPU=%s, VRAM=%.2f GiB, load=%.2fs",
             info.name, info.total_memory / 2**30, self.load_seconds,
         )
-        hf_cache.commit()  # persist freshly downloaded weights right away
+        if not OMNI_EVALUATION:
+            hf_cache.commit()  # persist freshly downloaded weights right away
 
     @modal.method()
     def generate(self, payload: dict, key: str = "") -> dict:
@@ -132,16 +143,26 @@ class Model:
         report(key, "preparing")
         images = [b64_to_pil(s) for s in payload["images"]]
         seed = int(payload.get("seed") or 0)
+        options = {}
+        if OMNI_EVALUATION:
+            from common.omni import CFG, LATENT_GRID, STEPS
+            options = {"latent_grid": LATENT_GRID,
+                       "pipeline_options": {"output_resolution": 1024, "use_kv_cache": True}}
+            steps, cfg = STEPS, CFG
+        else:
+            steps = int(payload.get("num_inference_steps") or 4)
+            cfg = float(payload.get("true_cfg_scale") or 1.0)
         outputs = run_edit(
             self.pipe,
             images,
             prompt=payload["prompt"],
             negative_prompt=payload.get("negative_prompt") or " ",
             seed=seed,
-            true_cfg_scale=float(payload.get("true_cfg_scale") or 1.0),
-            num_inference_steps=int(payload.get("num_inference_steps") or 4),
+            true_cfg_scale=cfg,
+            num_inference_steps=steps,
             num_images=int(payload.get("num_images") or 1),
             progress=(lambda stage, **info: report(key, stage, **info)) if key else None,
+            **options,
         )
         report(key, "saving")
         if payload.get("selection"):
@@ -187,7 +208,33 @@ class Model:
             "scheduler": type(self.pipe.scheduler).__name__,
             "sizes": result.pop("sizes"),
         }
+        if OMNI_EVALUATION:
+            from common.omni import BASE_REPO, CFG, STEPS
+            result["metrics"].update(
+                model="ChatR Omni step 90000 BF16 + Turbo", base=BASE_REPO,
+                steps=STEPS, cfg=CFG,
+            )
         return result
+
+
+if OMNI_EVALUATION:
+    fetch_image = (modal.Image.debian_slim(python_version="3.11")
+                   .pip_install("huggingface_hub==2.5.0")
+                    .env({"HF_HOME": CACHE_DIR, "STUDIO_OMNI_EVAL": "1"})
+                   .add_local_python_source("common"))
+
+    @app.function(image=fetch_image, cpu=1, memory=4096, timeout=420, retries=0,
+                  max_containers=1, scaledown_window=3, volumes={CACHE_DIR: hf_cache},
+                  secrets=[model_secret])
+    def prefetch_omni():
+        from common.omni import cache_models
+        revisions = cache_models()
+        hf_cache.commit()
+        return revisions
+
+    @app.local_entrypoint()
+    def cache_omni():
+        print("OMNI_REVISIONS", prefetch_omni.remote())
 
 
 def _validated(payload: dict) -> dict:
@@ -228,12 +275,14 @@ def web():
 
     jobs = StudioJobs(records, lambda payload, key: process_job.spawn(payload, key).object_id,
                       lambda call_id: modal.FunctionCall.from_id(call_id).get(timeout=0))
+    billing_records = (modal.Dict.from_name(PRODUCTION_APP + "-studio-jobs-v1")
+                       if OMNI_EVALUATION else records)
     # SHA-256 verifier of the owner’s random device-link token.
     device_digest = "137f8bee9cf5a1129688a30527a733c37bb455277672eaaeb489e2e20fe07b25"
     return build_api(jobs, os.environ.get("MODAL_AUTH_TOKEN", "").strip(), "/studio_web",
                      release=os.getenv("STUDIO_RELEASE"),
                      device_digest=device_digest,
-                     read_budget=lambda: read_snapshot(records))
+                     read_budget=lambda: read_snapshot(billing_records))
 
 
 @app.local_entrypoint()
@@ -298,3 +347,11 @@ def verify_studio_browser():
     """Play the exact mobile editing flow once against an ephemeral release."""
     from scripts.release_browser import run
     run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"])
+
+
+if OMNI_EVALUATION:
+    @app.local_entrypoint()
+    def evaluate_omni():
+        from scripts.release_browser import run
+        print("OMNI_MODAL_APP", app.app_id, flush=True)
+        run(web.get_web_url(), os.environ["MODAL_AUTH_TOKEN"], os.environ["STUDIO_REVISION"], omni=True)

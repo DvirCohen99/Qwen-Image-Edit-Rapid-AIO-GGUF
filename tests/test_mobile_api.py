@@ -169,30 +169,21 @@ class DeviceLoginTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
-    def test_refresh_cache_and_month_boundary(self):
-        from common.budget import budget_reader
+    def test_usage_and_month_boundary(self):
+        from common.budget import read_snapshot, update_snapshot
         from datetime import datetime, timedelta, timezone
         from decimal import Decimal
         from types import SimpleNamespace
 
         now = datetime(2026,11,30,23,52,tzinfo=timezone.utc)
-        available = True
-        calls = []
-        def fetch(cycle):
-            calls.append(cycle)
-            if not available:
-                raise RuntimeError("billing provider unavailable")
-            return SimpleNamespace(metered_cost=Decimal("2.161"))
-        read = budget_reader({}, fetch, clock=lambda: now)
-        self.assertEqual(read()["remaining_usd"], "27.83")
-        self.assertEqual(read()["used_usd"], "2.16")
-        self.assertEqual(calls, ["2026-11"])
-        now += timedelta(minutes=4)
-        available = False
-        self.assertEqual(read()["cycle"], "2026-11")
-        now += timedelta(minutes=5)
-        self.assertIsNone(read())
-        self.assertEqual(calls, ["2026-11", "2026-11", "2026-12"])
+        records = {}
+        self.assertIsNone(read_snapshot(records, now))
+        update_snapshot(records, lambda cycle: SimpleNamespace(metered_cost=Decimal("2.161")), now)
+        self.assertEqual(read_snapshot(records, now)["remaining_usd"], "27.83")
+        self.assertEqual(read_snapshot(records, now)["used_usd"], "2.17")
+        self.assertIsNone(read_snapshot(records, now + timedelta(minutes=9)))
+        update_snapshot(records, lambda cycle: SimpleNamespace(metered_cost=Decimal("31.02")), now)
+        self.assertEqual(read_snapshot(records, now)["remaining_usd"], "0.00")
 
     def test_budget_requires_login(self):
         calls = []

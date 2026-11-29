@@ -72,6 +72,7 @@ jobs:
             exit 1
           fi
           curl --fail --silent --show-error --retry 4 "$URL/health" | python -c 'import json,os,sys; assert json.load(sys.stdin)["release"]==os.environ["GITHUB_SHA"]'
+          python scripts/modal_env.py python -m scripts.sync_budget
           python scripts/verify_live.py "$URL"
           echo "endpoint_url=$URL" >> "$GITHUB_OUTPUT"
           echo "### Modal backend deployed" >> "$GITHUB_STEP_SUMMARY"
